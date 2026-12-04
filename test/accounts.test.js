@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import activate,{registerAccounts,percentages} from '../index.js';
+import activate,{registerAccounts,percentages,liveQuota} from '../index.js';
 
 test('native priority is opt-in and provider-scoped',async()=>{
  const h=harness();activate(h.pi);
@@ -14,6 +14,15 @@ test('native priority is opt-in and provider-scoped',async()=>{
   assert.equal(h.events.before_provider_request(ev,{model:{...ctx.model,provider:'third-party'}}),undefined);
   h.events.session_start();assert.equal(h.events.before_provider_request(ev,ctx),undefined);
  }
+});
+test('live quota stays on the account origin and rejects redirects',async()=>{
+ const payload=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
+ const got=await liveQuota("mock."+payload+".mock",async(url,opts)=>{
+   assert.equal(url,"https://chatgpt.com/backend-api/wham/usage");assert.equal(opts.redirect,"error");
+   assert.equal(opts.headers["ChatGPT-Account-Id"],"fixture");
+   return {ok:true,json:async()=>({rate_limit:{primary_window:{used_percent:12}}})};
+ });assert.deepEqual(got,["primary: 12% used"]);
+ await assert.rejects(liveQuota("invalid",()=>assert.fail("no request for malformed credentials")));
 });
 function harness() {
   const providers=[], commands={},events={};
