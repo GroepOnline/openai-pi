@@ -2,6 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import activate,{registerAccounts,percentages} from '../index.js';
 
+test('native priority is opt-in and provider-scoped',async()=>{
+ const h=harness();activate(h.pi);
+ for (const [provider,api] of [['openai','openai-responses'],['openai-codex','openai-codex-responses']]){
+  const ctx={model:{provider,api,id:'test-model'},ui:{notify(){}}};
+  const ev={payload:{model:'test-model'}};
+  assert.equal(h.events.before_provider_request(ev,ctx),undefined);
+  await h.commands['codex-fast'].handler('on',ctx);
+  assert.equal(h.events.before_provider_request(ev,ctx).service_tier,'priority');
+  assert.equal(h.events.before_provider_request({payload:{model:'other'}},ctx),undefined);
+  assert.equal(h.events.before_provider_request(ev,{model:{...ctx.model,provider:'third-party'}}),undefined);
+  h.events.session_start();assert.equal(h.events.before_provider_request(ev,ctx),undefined);
+ }
+});
 function harness() {
   const providers=[], commands={},events={};
   return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};

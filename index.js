@@ -40,13 +40,23 @@ export function registerAccounts(pi, factory) {
     });
   }
   pi.on("session_start", () => { quotas.clear(); priority.clear(); });
+  const native = new Set(["openai", "openai-codex"]);
+  pi.on("before_provider_request", (event, ctx) => {
+    const model = ctx.model;
+    if (model && native.has(model.provider) && priority.has(model.provider)
+        && ["openai-responses", "openai-codex-responses"].includes(model.api)
+        && event.payload?.model === model.id) return { ...event.payload, service_tier: "priority" };
+  });
   pi.registerCommand("codex-usage", { description: "Last reported quota per account slot (session only)",
     handler: async (_, ctx) => ctx.ui.notify([...slots].map(id => id + ": " + (quotas.get(id) ?? "not reported this session")).join("\n"), "info")
   });
-  pi.registerCommand("codex-fast", { description: "on|off: request priority for this Codex slot; may consume more quota",
+  pi.registerCommand("codex-fast", { description: "on|off: request priority for OpenAI or Codex; higher charges may apply",
     handler: async (args, ctx) => {
       const id = ctx.model?.provider;
-      if (!slots.has(id) || !["on","off"].includes(args.trim())) return ctx.ui.notify("Select a Codex account slot, then /codex-fast on or off.", "warning");
+      if ((!slots.has(id) && !native.has(id)) || !["on","off"].includes(args.trim()))
+        return ctx.ui.notify("Select an OpenAI Responses or Codex model, then /codex-fast on or off.", "warning");
+      if (native.has(id) && !["openai-responses", "openai-codex-responses"].includes(ctx.model.api))
+        return ctx.ui.notify("Priority is not supported by this extension for that API.", "warning");
       if (args.trim() === "on") priority.add(id); else priority.delete(id);
       ctx.ui.notify(id + ": priority " + (priority.has(id) ? "requested (account entitlement applies)" : "off"), "info");
     }
