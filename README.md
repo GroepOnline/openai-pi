@@ -1,2 +1,9 @@
-# openai-pi
-Explicit Codex account selection, priority and quota snapshots for Pi
+# OpenAI Pi
+
+Run `/model` and select `openai/<model>-fast` or `openai-codex/<model>-fast` to request priority on the original Responses model. Fast is a local selector, not another upstream model. Priority may cost more and is subject to account and model eligibility. Select the ordinary model for standard service; if you previously enabled the manual override, also run `/codex-fast off`.
+
+**Accounts.** Native providers keep their existing credentials. In addition, each offers independent `personal` and `work` logins, e.g. `openai-codex-work/<model>-fast`. Use Pi’s `/login` for the intended provider. Named `openai-*` slots use API keys; named `openai-codex-*` slots use ChatGPT OAuth. Named API-key slots require their own stored key and do not inherit `OPENAI_API_KEY`. To choose other slot names, start Pi with e.g. `OPENAI_PI_ACCOUNTS=studio,client pi`. Names are credential identifiers: changing a name does not move its login. No automatic account switching or OAuth.
+
+**Usage.** `/codex-usage` shows timestamped, per-provider observations from actual response headers: subscription percentages and, when reported, remaining API requests/tokens. Rate limits are not API balance or spend. WebSocket responses may not report headers. `/codex-usage live` reads only the selected Codex login’s subscription limits from ChatGPT; it does not send a model prompt. No background polling. Restart the session when reassigning a slot.
+
+**Install.** Requires Pi 1.8.x. Install the released package with `pi install npm:@groeponline/openai-pi`, or use this checkout as a local Pi extension. Test offline with `npm ci --ignore-scripts && npm test`. To release, tag the exact `main` commit with its package version (`vX.Y.Z`), then dispatch `release.yml` on `main` with that tag. Publication requires npm trusted publishing for this repository and workflow; the workflow uses no npm token.
