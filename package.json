@@ -1,0 +1,38 @@
+{
+  "name": "@groeponline/openai-pi",
+  "version": "0.1.0",
+  "description": "Two manually selected ChatGPT account slots, Codex quota snapshots and opt-in priority requests for Pi.",
+  "type": "module",
+  "files": [
+    "index.js",
+    "README.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "keywords": [
+    "pi-package",
+    "codex"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GroepOnline/openai-pi.git"
+  },
+  "engines": {
+    "node": ">=22.16"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "^1.8.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,24 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import activate,{registerAccounts,percentages} from '../index.js';
+
+function harness() {
+  const providers=[], commands={},events={};
+  return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>commands[n]=c,on:(n,c)=>events[n]=c}};
+}
+test('real Pi catalog has separate OAuth slots without logging anyone in',()=>{
+  const h=harness(); activate(h.pi); assert.equal(h.providers.length,2);
+  assert.notEqual(h.providers[0].id,h.providers[1].id);
+  for(const p of h.providers){assert.equal(typeof p.auth.oauth.login,'function');assert.ok(p.getModels().length);assert.ok(p.getModels().every(m=>m.provider===p.id));assert.equal(p.baseUrl,'https://chatgpt.com/backend-api');}
+});
+test('priority and observations stay with the selected slot; no fallback or raw headers',async()=>{
+ const h=harness(); registerAccounts(h.pi,()=>({auth:{oauth:{}},getModels:()=>[],streamSimple:(_m,_c,o)=>o}));
+ const [a,b]=h.providers; let message; const ctx={model:{provider:a.id},ui:{notify:m=>message=m}};
+ await h.commands['codex-fast'].handler('on',ctx);
+ for(const p of [a,b]){let called=false; const opts=p.streamSimple({}, {},{onPayload:()=>({model:'original'}),onResponse:()=>{called=true}});
+ const payload=await opts.onPayload({});assert.equal(payload.model,'original');assert.equal(payload.service_tier,p===a?'priority':undefined);
+ if(p===a){await opts.onResponse({headers:{'x-codex-primary-used-percent':'18.5','unrelated':'do-not-show'}});assert.ok(called)}}
+ await h.commands['codex-usage'].handler('',ctx);assert.match(message,/personal: .*18.5% used/);assert.match(message,/work: not reported/);assert.doesNotMatch(message,/do-not-show/);
+ h.events.session_start();assert.deepEqual(await a.streamSimple({},{}).onPayload({}),{});
+ assert.deepEqual(percentages({'x-codex-secondary-used-percent':'101'}),[]);
+});
