@@ -4,7 +4,7 @@ import activate,{registerAccounts,percentages} from '../index.js';
 
 function harness() {
   const providers=[], commands={},events={};
-  return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>commands[n]=c,on:(n,c)=>events[n]=c}};
+  return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
 }
 test('real Pi catalog has separate OAuth slots without logging anyone in',()=>{
   const h=harness(); activate(h.pi); assert.equal(h.providers.length,2);
@@ -13,7 +13,7 @@ test('real Pi catalog has separate OAuth slots without logging anyone in',()=>{
 });
 test('priority and observations stay with the selected slot; no fallback or raw headers',async()=>{
  const h=harness(); registerAccounts(h.pi,()=>({auth:{oauth:{}},getModels:()=>[],streamSimple:(_m,_c,o)=>o}));
- const [a,b]=h.providers; let message; const ctx={model:{provider:a.id},ui:{notify:m=>message=m}};
+ const [a,b]=h.providers; let message; const ctx={model:{provider:a.id},ui:{notify:m=>{message=m}}};
  await h.commands['codex-fast'].handler('on',ctx);
  for(const p of [a,b]){let called=false; const opts=p.streamSimple({}, {},{onPayload:()=>({model:'original'}),onResponse:()=>{called=true}});
  const payload=await opts.onPayload({});assert.equal(payload.model,'original');assert.equal(payload.service_tier,p===a?'priority':undefined);
