@@ -1,20 +1,8 @@
+import { zstdDecompressSync } from 'node:zlib';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import activate,{registerAccounts,percentages,liveQuota} from '../index.js';
 
-test('native priority is opt-in and provider-scoped',async()=>{
- const h=harness();activate(h.pi);
- for (const [provider,api] of [['openai','openai-responses'],['openai-codex','openai-codex-responses']]){
-  const ctx={model:{provider,api,id:'test-model'},ui:{notify(){}}};
-  const ev={payload:{model:'test-model'}};
-  assert.equal(h.events.before_provider_request(ev,ctx),undefined);
-  await h.commands['codex-fast'].handler('on',ctx);
-  assert.equal(h.events.before_provider_request(ev,ctx).service_tier,'priority');
-  assert.equal(h.events.before_provider_request({payload:{model:'other'}},ctx),undefined);
-  assert.equal(h.events.before_provider_request(ev,{model:{...ctx.model,provider:'third-party'}}),undefined);
-  h.events.session_start();assert.equal(h.events.before_provider_request(ev,ctx),undefined);
- }
-});
 test('live quota stays on the account origin and rejects redirects',async()=>{
  const payload=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
  const got=await liveQuota("mock."+payload+".mock",async(url,opts)=>{
@@ -28,19 +16,66 @@ function harness() {
   const providers=[], commands={},events={};
   return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
 }
-test('real Pi catalog has separate OAuth slots without logging anyone in',()=>{
-  const h=harness(); activate(h.pi); assert.equal(h.providers.length,2);
-  assert.notEqual(h.providers[0].id,h.providers[1].id);
-  for(const p of h.providers){assert.equal(typeof p.auth.oauth.login,'function');assert.ok(p.getModels().length);assert.ok(p.getModels().every(m=>m.provider===p.id));assert.equal(p.baseUrl,'https://chatgpt.com/backend-api');}
+test('native catalog keeps non-chat operations and shows named accounts and Fast aliases',async()=>{
+ const h=harness(); activate(h.pi);
+ for (const id of ['openai','openai-codex']) {
+   for (const key of [id,id+'-personal',id+'-work']) {
+     const provider=h.providers.find(p=>p.id===key);
+     if (id === 'openai' && key !== id) assert.equal(provider.auth.oauth,undefined);
+     else assert.equal(typeof provider.auth.oauth.login,'function');
+     assert.ok(provider.getModels().some(m=>m.id.endsWith('-fast')));
+     assert.ok(provider.getModels().every(m=>m.provider===key));
+   }
+ }
+ const native=h.providers.find(p=>p.id==='openai');
+ assert.ok(native.getAllModels().some(m=>m.type==='classifier'));
+ const slot=h.providers.find(p=>p.id==='openai-work');
+ assert.equal(await slot.auth.apiKey.resolve({credential:undefined,ctx:{env:()=>assert.fail('native key fallback')}}),undefined);
 });
-test('priority and observations stay with the selected slot; no fallback or raw headers',async()=>{
- const h=harness(); registerAccounts(h.pi,()=>({auth:{oauth:{}},getModels:()=>[],streamSimple:(_m,_c,o)=>o}));
- const [a,b]=h.providers; let message; const ctx={model:{provider:a.id},ui:{notify:m=>{message=m}}};
+test('both stream paths map aliases, preserve normal calls and report isolated observations',async()=>{
+ const h=harness(), model={id:'fixture',api:'openai-responses',name:'Fixture'};
+ let calls=0;
+ const stream=(m,_c,opts)=>{calls++;return {m,opts}};
+ const factory=()=>({id:'openai',name:'OpenAI',auth:{},getModels:()=>[model],getAllModels:()=>[model],stream,streamSimple:stream});
+ registerAccounts(h.pi,[factory],'red,blue');const [native,red,blue]=h.providers;
+ const ctx={model:{...model,provider:red.id},ui:{notify:m=>{ctx.message=m}}};
+ for(const fn of ['stream','streamSimple']){
+   const fast=red[fn](red.getModels()[1],{},{});assert.equal(fast.m.id,'fixture');assert.equal(fast.opts.serviceTier,'priority');
+   assert.equal((await fast.opts.onPayload({model:'fixture'})).service_tier,'priority');
+   assert.equal(red[fn](red.getModels()[0],{},{}).opts.serviceTier,undefined);
+ }
  await h.commands['codex-fast'].handler('on',ctx);
- for(const p of [a,b]){let called=false; const opts=p.streamSimple({}, {},{onPayload:()=>({model:'original'}),onResponse:()=>{called=true}});
- const payload=await opts.onPayload({});assert.equal(payload.model,'original');assert.equal(payload.service_tier,p===a?'priority':undefined);
- if(p===a){await opts.onResponse({headers:{'x-codex-primary-used-percent':'18.5','unrelated':'do-not-show'}});assert.ok(called)}}
- await h.commands['codex-usage'].handler('',ctx);assert.match(message,/personal: .*18.5% used/);assert.match(message,/work: not reported/);assert.doesNotMatch(message,/do-not-show/);
- h.events.session_start();assert.deepEqual(await a.streamSimple({},{}).onPayload({}),{});
+ const normal=red.stream(ctx.model,{},{});assert.equal(normal.opts.serviceTier,'priority');
+ assert.equal(blue.stream(model,{},{}).opts.serviceTier,undefined);assert.equal(native.stream(model,{},{}).opts.serviceTier,undefined);
+ await normal.opts.onResponse({headers:{'x-ratelimit-remaining-requests':'42','x-codex-secondary-used-percent':'29','private':'never-log'}});
+ await h.commands['codex-usage'].handler('',ctx);assert.match(ctx.message,/openai-red: .*secondary: 29% used, requests remaining: 42/);assert.doesNotMatch(ctx.message,/never-log/);
+ h.events.session_start();await normal.opts.onResponse({headers:{'x-codex-primary-used-percent':'55'}});
+ await h.commands['codex-usage'].handler('',ctx);assert.doesNotMatch(ctx.message,/% used/);
+ assert.equal(calls,7);
+});
+test('real Pi transports send the original model and priority on named API and subscription slots',async()=>{
+ const h=harness(); activate(h.pi);
+ const claim=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
+ for (const id of ['openai-work','openai-codex-work']) {
+   const p=h.providers.find(entry=>entry.id===id);
+   const fast=p.getModels().find(m=>m.id.endsWith('-fast'));
+   let observed;
+   const opts={apiKey:id==='openai-work'?'sk-offline-fixture':'mock.'+claim+'.mock',transport:'sse',maxRetries:0,
+     fetch:async(input,init)=>{
+       const req=new Request(input,init);
+       const bytes=Buffer.from(await req.arrayBuffer());
+       observed=JSON.parse((req.headers.get("content-encoding")==="zstd"?zstdDecompressSync(bytes):bytes).toString());
+       return new Response('{"error":{"message":"offline test ends at transport"}}',{status:400,headers:{'content-type':'application/json'}});
+     }};
+   const result=await p.streamSimple(fast,{messages:[]},opts).result();
+   assert.equal(observed?.model,fast.id.slice(0,-5),id+': '+result.errorMessage);
+   assert.equal(observed.service_tier,'priority');
+ }
+});
+test('auth failures propagate from the chosen slot; no other stream runs',()=>{
+ const h=harness(),called=[];const m={id:'g',name:'G',api:'openai-codex-responses'};
+ const bad=model=>{called.push(model.provider);throw Error('not signed in')};
+ registerAccounts(h.pi,[()=>({id:'openai-codex',auth:{},getModels:()=>[m],getAllModels:()=>[m],stream:bad,streamSimple:bad})],'work');
+ const work=h.providers[1];assert.throws(()=>work.streamSimple(work.getModels()[1],{},{}),/not signed in/);assert.deepEqual(called,['openai-codex-work']);
  assert.deepEqual(percentages({'x-codex-secondary-used-percent':'101'}),[]);
 });

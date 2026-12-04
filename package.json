@@ -1,7 +1,7 @@
 {
   "name": "@groeponline/openai-pi",
   "version": "0.1.0",
-  "description": "Two manually selected ChatGPT account slots, Codex quota snapshots and opt-in priority requests for Pi.",
+  "description": "Named OpenAI and Codex accounts, per-account usage and opt-in priority models for Pi.",
   "type": "module",
   "files": [
     "index.js",

@@ -2,7 +2,12 @@ name: Test and release
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag on main to publish
+        required: true
+        type: string
   pull_request:
 permissions:
   contents: read
@@ -15,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ matrix.node }}
@@ -22,20 +28,22 @@ jobs:
   publish:
     name: Publish tested tag
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions: {contents: write, id-token: write}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false, fetch-depth: 0}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with: {node-version: 24, registry-url: 'https://registry.npmjs.org'}
       - run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          test "$RELEASE_TAG" = "v$(node -p "require('./package.json').version")"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
           npm pack --ignore-scripts
-          sha256sum *.tgz > SHA256SUMS
-      - run: npm publish *.tgz --ignore-scripts --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: gh release create "$GITHUB_REF_NAME" *.tgz SHA256SUMS --verify-tag --generate-notes
+          sha256sum ./*.tgz > SHA256SUMS
+      - run: npm publish ./*.tgz --ignore-scripts --access public --provenance
+      - run: gh release create "$RELEASE_TAG" ./*.tgz SHA256SUMS --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
