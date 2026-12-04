@@ -7,6 +7,7 @@ test('live quota stays on the account origin and rejects redirects',async()=>{
  const payload=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
  const got=await liveQuota("mock."+payload+".mock",async(url,opts)=>{
    assert.equal(url,"https://chatgpt.com/backend-api/wham/usage");assert.equal(opts.redirect,"error");
+   assert.equal(opts.headers.Authorization,"Bearer mock."+payload+".mock");
    assert.equal(opts.headers["ChatGPT-Account-Id"],"fixture");
    return {ok:true,json:async()=>({rate_limit:{primary_window:{used_percent:12}}})};
  });assert.deepEqual(got,["primary: 12% used"]);
