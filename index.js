@@ -1,5 +1,4 @@
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { providers } from "./pi-ai.js";
 
 export function percentages(headers) {
   return ["primary", "secondary"].flatMap(window => {
@@ -33,13 +32,14 @@ function accountNames(value = "personal,work") {
   return [...new Set(names)];
 }
 
-export default function activate(pi) {
-  return registerAccounts(pi, [openaiProvider, openaiCodexProvider], process.env.OPENAI_PI_ACCOUNTS);
+export default async function activate(pi) {
+  return registerAccounts(pi, await providers(), process.env.OPENAI_PI_ACCOUNTS);
 }
 
 export function registerAccounts(pi, factories, accounts) {
   const ids = new Set(), codex = new Set(), priority = new Set();
-  let quotas = new Map();
+  let quotas = new Map(), tokens = new Map();
+  const fresh = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
   const names = accountNames(accounts);
   for (const factory of factories) {
     const base = factory();
@@ -47,8 +47,11 @@ export function registerAccounts(pi, factories, accounts) {
       const id = slot ? base.id + "-" + slot : base.id;
       const name = slot ? base.name + " (" + slot + ")" : base.name;
       ids.add(id);
+      tokens.set(id, fresh());
       if (base.id === "openai-codex") codex.add(id);
-      const chat = base.getModels().map(m => ({ ...m, provider: id }));
+      // OpenAI caches every prompt prefix automatically for a few minutes; without a
+      // declared lifetime Pi never warms an OpenAI entry. Conservative end of the published range.
+      const chat = base.getModels().map(m => ({ ...m, provider: id, promptCache: m.promptCache ?? { short: 300 } }));
       const originalIds = new Set(chat.map(m => m.id));
       const aliases = new Map();
       for (const m of chat) {
@@ -94,7 +97,15 @@ export function registerAccounts(pi, factories, accounts) {
         stream: wrap(base.stream), streamSimple: wrap(base.streamSimple) });
     }
   }
-  pi.on("session_start", () => { quotas = new Map(); priority.clear(); });
+  pi.on("session_start", () => { quotas = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); priority.clear(); });
+  pi.on("message_end", (event) => {
+    const total = tokens.get(event.message?.provider);
+    const u = event.message?.usage;
+    if (!total || !u) return;
+    total.requests++;
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"]) total[key] += u[key] || 0;
+    total.reasoning += u.reasoning || 0;
+  });
   pi.registerCommand("codex-usage", { description: "Reported subscription quota and API rate limits per account",
     handler: async (args, ctx) => {
       if (args.trim() === "live") {
@@ -108,7 +119,15 @@ export function registerAccounts(pi, factories, accounts) {
           readings.set(id, new Date().toISOString() + " — " + usage.join(", "));
         } catch { return ctx.ui.notify("No live reading for the selected Codex login.", "warning"); }
       } else if (args.trim()) return ctx.ui.notify("Use /codex-usage or /codex-usage live.", "warning");
-      ctx.ui.notify([...ids].map(id => id + ": " + (quotas.get(id) ?? "not reported this session")).join("\n"), "info");
+      const k = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
+      ctx.ui.notify([...ids].map(id => {
+        const t = tokens.get(id);
+        if (!t.requests) return id + ": no tokens this session · " + (quotas.get(id) ?? "quota not reported this session");
+        const billed = t.input + t.cacheRead + t.cacheWrite;
+        return id + ": " + (Math.round(100 * t.cacheRead / billed) || 0) + "% of prompt cached · " + k(billed) + " prompt · "
+          + k(t.output) + " output (" + k(t.reasoning) + " reasoning) · " + t.requests + " requests\n"
+          + id + " quota: " + (quotas.get(id) ?? "not reported this session");
+      }).join("\n"), "info");
     }
   });
   pi.registerCommand("codex-fast", { description: "on|off: request priority; higher charges may apply",

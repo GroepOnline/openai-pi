@@ -18,7 +18,7 @@ function harness() {
   return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
 }
 test('native catalog keeps non-chat operations and shows named accounts and Fast aliases',async()=>{
- const h=harness(); activate(h.pi);
+ const h=harness(); await activate(h.pi);
  for (const id of ['openai','openai-codex']) {
    for (const key of [id,id+'-personal',id+'-work']) {
      const provider=h.providers.find(p=>p.id===key);
@@ -26,6 +26,7 @@ test('native catalog keeps non-chat operations and shows named accounts and Fast
      else assert.equal(typeof provider.auth.oauth.login,'function');
      assert.ok(provider.getModels().some(m=>m.id.endsWith('-fast')));
      assert.ok(provider.getModels().every(m=>m.provider===key));
+   assert.ok(provider.getModels().every(m=>m.promptCache?.short===300));
    }
  }
  const native=h.providers.find(p=>p.id==='openai');
@@ -52,10 +53,16 @@ test('both stream paths map aliases, preserve normal calls and report isolated o
  await h.commands['codex-usage'].handler('',ctx);assert.match(ctx.message,/openai-red: .*secondary: 29% used, requests remaining: 42/);assert.doesNotMatch(ctx.message,/never-log/);
  h.events.session_start();await normal.opts.onResponse({headers:{'x-codex-primary-used-percent':'55'}});
  await h.commands['codex-usage'].handler('',ctx);assert.doesNotMatch(ctx.message,/% used/);
+ for(const [i,u] of [{input:1000,cacheRead:0,output:50},{input:200,cacheRead:800,output:50,reasoning:20}].entries())
+   h.events.message_end({message:{provider:red.id,usage:u}});
+ h.events.message_end({message:{provider:'other',usage:{input:9999,cacheRead:0,output:0}}});
+ await h.commands['codex-usage'].handler('',ctx);
+ assert.match(ctx.message,/openai-red: 40% of prompt cached · 2\.0k prompt · 100 output \(20 reasoning\) · 2 requests/);
+ assert.match(ctx.message,/openai-blue: no tokens this session/);
  assert.equal(calls,7);
 });
 test('real Pi transports send the original model and priority on named API and subscription slots',async()=>{
- const h=harness(); activate(h.pi);
+ const h=harness(); await activate(h.pi);
  const claim=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
  for (const id of ['openai-work','openai-codex-work']) {
    const p=h.providers.find(entry=>entry.id===id);
