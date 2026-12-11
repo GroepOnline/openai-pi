@@ -33,13 +33,18 @@ test('providers come from the release Pi is running, including after an upgrade'
 });
 
 test('a broken Pi install fails loudly instead of falling back silently', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'openai-pi-broken-'));
-  writeFileSync(join(root, 'current-version'), '9.9.3\n');
-  process.env.PI_MANAGED_INSTALL_ROOT = root;
-  try {
-    await assert.rejects(providers(), /openai-pi: cannot load @earendil-works\/pi-ai providers/);
-  } finally {
-    delete process.env.PI_MANAGED_INSTALL_ROOT;
+  const missing = mkdtempSync(join(tmpdir(), 'openai-pi-broken-'));
+  const partial = mkdtempSync(join(tmpdir(), 'openai-pi-partial-'));
+  writeFileSync(join(partial, 'current-version'), '9.9.3\n');
+  // An explicitly configured install without a version, and one without the
+  // provider modules, must not silently fall back to the peer dependency.
+  for (const [root, expected] of [[missing, /no readable Pi current-version/], [partial, /has no openai\.js/]]) {
+    process.env.PI_MANAGED_INSTALL_ROOT = root;
+    try {
+      await assert.rejects(providers(), expected);
+    } finally {
+      delete process.env.PI_MANAGED_INSTALL_ROOT;
+    }
   }
 });
 
