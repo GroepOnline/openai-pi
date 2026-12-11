@@ -19,7 +19,10 @@ async function importProviders() {
   let dir = null;
   try {
     dir = releaseDir();
-  } catch {}
+  } catch (error) {
+    if (process.env.PI_MANAGED_INSTALL_ROOT !== undefined) throw error;
+    // Outside an explicitly managed install, use the declared peer dependency.
+  }
   return Promise.all(PROVIDERS.map(name => {
     if (dir && !existsSync(join(dir, name + ".js"))) {
       throw new Error("openai-pi: " + dir + " has no " + name + ".js; reinstall Pi");

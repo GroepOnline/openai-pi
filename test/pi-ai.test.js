@@ -47,3 +47,14 @@ test('the live Pi install provides both real provider factories', async () => {
   const [openai, codex] = await providers();
   assert.deepEqual([openai().id, codex().id], ['openai', 'openai-codex']);
 });
+
+test('an explicitly managed install without a version marker reports the marker error', async () => {
+  const previous = process.env.PI_MANAGED_INSTALL_ROOT;
+  process.env.PI_MANAGED_INSTALL_ROOT = mkdtempSync(join(tmpdir(), 'openai-pi-no-version-'));
+  try {
+    await assert.rejects(providers(), /current-version/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_MANAGED_INSTALL_ROOT;
+    else process.env.PI_MANAGED_INSTALL_ROOT = previous;
+  }
+});
