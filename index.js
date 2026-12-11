@@ -1,5 +1,4 @@
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { providers } from "./pi-ai.js";
 
 export function percentages(headers) {
   return ["primary", "secondary"].flatMap(window => {
@@ -33,8 +32,8 @@ function accountNames(value = "personal,work") {
   return [...new Set(names)];
 }
 
-export default function activate(pi) {
-  return registerAccounts(pi, [openaiProvider, openaiCodexProvider], process.env.OPENAI_PI_ACCOUNTS);
+export default async function activate(pi) {
+  return registerAccounts(pi, await providers(), process.env.OPENAI_PI_ACCOUNTS);
 }
 
 export function registerAccounts(pi, factories, accounts) {

@@ -1,6 +1,6 @@
 {
   "name": "@groeponline/openai-pi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Named OpenAI and Codex accounts, per-account usage and opt-in priority models for Pi.",
   "type": "module",
   "files": [
@@ -24,10 +24,10 @@
     "node": ">=22.19.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.8.0"
+    "@earendil-works/pi-ai": "^1.9.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0"
+    "@earendil-works/pi-ai": "^1.9.1"
   },
   "scripts": {
     "test": "node --test"

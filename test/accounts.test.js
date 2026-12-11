@@ -18,7 +18,7 @@ function harness() {
   return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
 }
 test('native catalog keeps non-chat operations and shows named accounts and Fast aliases',async()=>{
- const h=harness(); activate(h.pi);
+ const h=harness(); await activate(h.pi);
  for (const id of ['openai','openai-codex']) {
    for (const key of [id,id+'-personal',id+'-work']) {
      const provider=h.providers.find(p=>p.id===key);
@@ -55,7 +55,7 @@ test('both stream paths map aliases, preserve normal calls and report isolated o
  assert.equal(calls,7);
 });
 test('real Pi transports send the original model and priority on named API and subscription slots',async()=>{
- const h=harness(); activate(h.pi);
+ const h=harness(); await activate(h.pi);
  const claim=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
  for (const id of ['openai-work','openai-codex-work']) {
    const p=h.providers.find(entry=>entry.id===id);
