@@ -20,7 +20,7 @@ function releaseDir() {
   } catch {
     throw new Error("openai-pi: no readable Pi current-version in " + root);
   }
-  if (!/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)) {
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Error("openai-pi: unreadable Pi current-version in " + root);
   }
   return join(root, "releases", version, "node_modules/@earendil-works/pi-ai/dist/providers");

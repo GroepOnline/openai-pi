@@ -1,14 +1,16 @@
 import { providers } from "./pi-ai.js";
 
+import { emptyUsage, addUsage, quotaObservation, describeQuota, sessionUsageSnapshot } from "./usage.js";
+
 export function percentages(headers) {
-  return ["primary", "secondary"].flatMap(window => {
-    const raw = headers["x-codex-" + window + "-used-percent"];
-    if (typeof raw !== "string" || !/^\d+(\.\d+)?$/.test(raw) || Number(raw) > 100) return [];
-    return [window + ": " + Number(raw) + "% used"];
-  });
+  return describeQuota(quotaObservation(headers, { subscriptionOnly: true }));
 }
 
 export async function liveQuota(token, request = fetch) {
+  return describeQuota(await liveQuotaObservation(token, request));
+}
+
+async function liveQuotaObservation(token, request = fetch) {
   const claim = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
   const account = claim?.["https://api.openai.com/auth"]?.chatgpt_account_id;
   if (typeof account !== "string" || !account) throw new Error("Missing Codex account");
@@ -18,8 +20,9 @@ export async function liveQuota(token, request = fetch) {
   });
   if (!res.ok) throw new Error("Quota unavailable");
   const {rate_limit} = await res.json();
-  return percentages(Object.fromEntries(["primary","secondary"].map(w =>
-    ["x-codex-" + w + "-used-percent", String(rate_limit?.[w + "_window"]?.used_percent)])));
+  return quotaObservation(Object.fromEntries(["primary","secondary"].map(w =>
+    ["x-codex-" + w + "-used-percent", String(rate_limit?.[w + "_window"]?.used_percent)])),
+    { subscriptionOnly: true, source: "live-subscription" });
 }
 
 const responses = new Set(["openai-responses", "openai-codex-responses"]);
@@ -39,7 +42,7 @@ export default async function activate(pi) {
 export function registerAccounts(pi, factories, accounts) {
   const ids = new Set(), codex = new Set(), priority = new Set();
   let quotas = new Map(), tokens = new Map();
-  const fresh = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+  const fresh = emptyUsage;
   const names = accountNames(accounts);
   for (const factory of factories) {
     const base = factory();
@@ -81,14 +84,8 @@ export function registerAccounts(pi, factories, accounts) {
             return fast ? { ...result, service_tier: "priority" } : result;
           },
           async onResponse(res, m) {
-            const usage = percentages(res.headers);
-            if (!codex.has(id)) {
-              for (const key of ["requests", "tokens"]) {
-                const remaining = res.headers["x-ratelimit-remaining-" + key];
-                if (typeof remaining === "string" && /^\d{1,16}$/.test(remaining)) usage.push(key + " remaining: " + remaining);
-              }
-            }
-            if (usage.length) sessionQuotas.set(id, new Date().toISOString() + " — " + usage.join(", "));
+            const observation = quotaObservation(res.headers, { subscriptionOnly: codex.has(id) });
+            if (observation) sessionQuotas.set(id, observation);
             await opts.onResponse?.(res, m);
           }
         });
@@ -102,9 +99,7 @@ export function registerAccounts(pi, factories, accounts) {
     const total = tokens.get(event.message?.provider);
     const u = event.message?.usage;
     if (!total || !u) return;
-    total.requests++;
-    for (const key of ["input", "output", "cacheRead", "cacheWrite"]) total[key] += u[key] || 0;
-    total.reasoning += u.reasoning || 0;
+    addUsage(total, u);
   });
   pi.registerCommand("codex-usage", { description: "Reported subscription quota and API rate limits per account",
     handler: async (args, ctx) => {
@@ -114,19 +109,26 @@ export function registerAccounts(pi, factories, accounts) {
         const readings = quotas;
         try {
           const auth = await ctx.modelRegistry.getProviderAuth(id);
-          const usage = await liveQuota(auth?.auth.apiKey);
-          if (!usage.length) throw new Error("No quota windows");
-          readings.set(id, new Date().toISOString() + " — " + usage.join(", "));
+          const observation = await liveQuotaObservation(auth?.auth.apiKey);
+          if (!observation) throw new Error("No quota windows");
+          readings.set(id, observation);
         } catch { return ctx.ui.notify("No live reading for the selected Codex login.", "warning"); }
-      } else if (args.trim()) return ctx.ui.notify("Use /codex-usage or /codex-usage live.", "warning");
+      } else if (args.trim() === "json") {
+        return ctx.ui.notify(JSON.stringify(sessionUsageSnapshot(ids, tokens, quotas)), "info");
+      } else if (args.trim()) return ctx.ui.notify("Use /codex-usage, /codex-usage live or /codex-usage json.", "warning");
+      const quotaText = id => {
+        const observation = quotas.get(id);
+        return observation ? observation.observedAt + " — " + describeQuota(observation).join(", ") : "quota not reported this session";
+      };
       const k = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
       ctx.ui.notify([...ids].map(id => {
         const t = tokens.get(id);
-        if (!t.requests) return id + ": no tokens this session · " + (quotas.get(id) ?? "quota not reported this session");
-        const billed = t.input + t.cacheRead + t.cacheWrite;
-        return id + ": " + (Math.round(100 * t.cacheRead / billed) || 0) + "% of prompt cached · " + k(billed) + " prompt · "
-          + k(t.output) + " output (" + k(t.reasoning) + " reasoning) · " + t.requests + " requests\n"
-          + id + " quota: " + (quotas.get(id) ?? "not reported this session");
+        if (!t.requests) return id + ": no tokens this session · " + quotaText(id);
+        const u = sessionUsageSnapshot([id], tokens, quotas).accounts[0].usage;
+        const fmt = n => n === null ? "unknown" : k(n);
+        return id + ": " + (u.cachedPromptFraction === null ? "unknown" : Math.round(100 * u.cachedPromptFraction) + "%") + " of prompt cached · " + fmt(u.prompt) + " prompt · "
+          + fmt(u.output) + " output (" + fmt(u.reasoning) + " reasoning) · " + t.requests + " requests\n"
+          + id + " quota: " + quotaText(id);
       }).join("\n"), "info");
     }
   });
