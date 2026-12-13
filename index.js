@@ -50,18 +50,41 @@ export async function liveQuota(token, request = fetch) {
   if (!res.ok) throw new Error("Quota unavailable (HTTP " + res.status + ")");
   const body = await res.json();
   const limit = body?.rate_limit;
+  const windows = {};
   const lines = ["primary", "secondary"].flatMap(name => {
     const window = limit?.[name + "_window"];
     const percent = window?.used_percent;
     if (typeof percent !== "number" || percent < 0 || percent > 100) return [];
     const size = windowSize(window.limit_window_seconds);
     const reset = resetLabel(window.reset_after_seconds ?? (window.reset_at && window.reset_at - Date.now() / 1000));
+    windows[name] = { percent, size };
     return [[name + ": " + percent + "% used", size && "of " + size, reset].filter(Boolean).join(", ")];
   });
   if (limit?.limit_reached) {
     lines.unshift("limit reached" + (body?.rate_limit_reached_type ? ": " + body.rate_limit_reached_type : ""));
   }
-  return lines;
+  return { lines, windows };
+}
+
+/** Percentages from the response headers of a request that already ran. */
+export function headerWindows(headers) {
+  const windows = {};
+  for (const name of ["primary", "secondary"]) {
+    const raw = headers["x-codex-" + name + "-used-percent"];
+    if (typeof raw === "string" && /^\d+(\.\d+)?$/.test(raw) && Number(raw) <= 100) windows[name] = { percent: Number(raw) };
+  }
+  return windows;
+}
+
+/** Compact form for a Pi footer status. Plain text: Wishcraft renders extension statuses verbatim. */
+export function footerText(windows) {
+  return ["primary", "secondary"].flatMap(name => {
+    const window = windows?.[name];
+    if (!window || typeof window.percent !== "number") return [];
+    // shortcut: Codex windows are the 5h primary and 7d secondary ones; a live
+    // reading replaces these labels with the sizes the API itself reports.
+    return [(window.size ?? (name === "primary" ? "5h" : "7d")) + " " + window.percent + "%"];
+  }).join(" · ");
 }
 
 const responses = new Set(["openai-responses", "openai-codex-responses"]);
@@ -81,8 +104,17 @@ export default async function activate(pi) {
 export function registerAccounts(pi, factories, accounts) {
   const ids = new Set(), codex = new Set(), priority = new Set(), slots = new Map(), labels = new Map();
   const hidden = new Set();
-  let quotas = new Map(), tokens = new Map();
+  let quotas = new Map(), tokens = new Map(), windows = new Map(), ui, active;
   const fresh = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+  // One footer key for the selected account, so Pi's footer and Wishcraft's
+  // extension statuses show the same quota without a second source of truth.
+  const publish = () => {
+    if (!ui?.setStatus) return;
+    const id = active && codex.has(active) && !hidden.has(active) ? active : undefined;
+    const text = id && windows.get(id) ? footerText(windows.get(id)) : "";
+    const label = id === "openai-codex" ? "codex" : id?.slice("openai-codex-".length);
+    ui.setStatus("codex", text && label && label + " " + text || undefined);
+  };
   const names = accountNames(accounts);
   for (const factory of factories) {
     const base = factory();
@@ -125,6 +157,8 @@ export function registerAccounts(pi, factories, accounts) {
           },
           async onResponse(res, m) {
             const usage = percentages(res.headers);
+            const observed = headerWindows(res.headers);
+            if (Object.keys(observed).length) windows.set(id, observed);
             if (!codex.has(id)) {
               for (const key of ["requests", "tokens"]) {
                 const remaining = res.headers["x-ratelimit-remaining-" + key];
@@ -149,8 +183,11 @@ export function registerAccounts(pi, factories, accounts) {
     pi.registerProvider(entry.spec);
   };
   pi.on("session_start", async (_event, ctx) => {
-    quotas = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); priority.clear();
+    quotas = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); windows = new Map(); priority.clear();
+    ui = ctx?.ui; active = ctx?.model?.provider;
+    publish();
     if (!ctx?.modelRegistry) return;
+    const signedIn = [];
     for (const entry of slots.values()) {
       let status;
       try {
@@ -175,11 +212,34 @@ export function registerAccounts(pi, factories, accounts) {
       if (!found?.email) continue;
       labels.set(entry.id, [found.email, found.plan && "(" + found.plan + ")"].filter(Boolean).join(" "));
       if (entry.slot) rename(entry, entry.base + " (" + entry.slot + " · " + found.email + ")");
+      if (codex.has(entry.id) && !hidden.has(entry.id)) signedIn.push(entry.id);
+    }
+    // One read at startup (never a poll loop): the footer has a real quota
+    // before the first request, and a failed read stays invisible.
+    for (const id of signedIn) {
+      readLive(ctx, id).catch(() => {});
     }
   });
-  pi.on("message_end", (event) => {
+  const readLive = async (ctx, id) => {
+    // getApiKeyForProvider resolves OAuth access (and refreshes) as well as API keys.
+    const token = await ctx.modelRegistry.getApiKeyForProvider(id);
+    if (!token) throw new Error("not signed in");
+    const reading = await liveQuota(token);
+    if (!reading.lines.length) throw new Error("no quota windows");
+    quotas.set(id, new Date().toISOString() + " — " + reading.lines.join(", "));
+    if (Object.keys(reading.windows).length) windows.set(id, reading.windows);
+    publish();
+    return reading;
+  };
+  pi.on("model_select", (_event, ctx) => {
+    ui = ctx?.ui ?? ui; active = ctx?.model?.provider;
+    publish();
+  });
+  pi.on("message_end", (event, ctx) => {
     const total = tokens.get(event.message?.provider);
     const u = event.message?.usage;
+    if (ctx?.ui) ui = ctx.ui;
+    publish();
     if (!total || !u) return;
     total.requests++;
     for (const key of ["input", "output", "cacheRead", "cacheWrite"]) total[key] += u[key] || 0;
@@ -194,16 +254,12 @@ export function registerAccounts(pi, factories, accounts) {
         const failures = [];
         await Promise.all(targets.map(async id => {
           try {
-            // getApiKeyForProvider resolves OAuth access (and refreshes) as well as API keys.
-            const token = await ctx.modelRegistry.getApiKeyForProvider(id);
-            if (!token) throw new Error("not signed in");
-            const usage = await liveQuota(token);
-            if (!usage.length) throw new Error("no quota windows");
-            readings.set(id, new Date().toISOString() + " — " + usage.join(", "));
+            await readLive(ctx, id);
           } catch (error) {
             failures.push(id + ": " + (error?.message || "no reading"));
           }
         }));
+        publish();
         if (failures.length) return ctx.ui.notify(failures.join("\n"), "warning");
       } else if (args.trim()) return ctx.ui.notify("Use /codex-usage or /codex-usage live.", "warning");
       const k = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
