@@ -32,7 +32,9 @@
     "@earendil-works/pi-ai": "^1.9.1"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "bench": "node bench/quota.js",
+    "bench:check": "node bench/quota.js --check"
   },
   "publishConfig": {
     "access": "public"
