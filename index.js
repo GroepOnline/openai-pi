@@ -8,18 +8,60 @@ export function percentages(headers) {
   });
 }
 
+/** Which account an access token really belongs to. Slot names say nothing about that. */
+export function identity(token) {
+  if (typeof token !== "string" || !token.includes(".")) return undefined;
+  try {
+    const claim = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+    const auth = claim?.["https://api.openai.com/auth"];
+    return {
+      account: auth?.chatgpt_account_id,
+      email: claim?.["https://api.openai.com/profile"]?.email,
+      plan: auth?.chatgpt_plan_type,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function windowSize(seconds) {
+  if (typeof seconds !== "number" || seconds <= 0) return undefined;
+  if (seconds % 86400 === 0) return seconds / 86400 + "d";
+  if (seconds % 3600 === 0) return seconds / 3600 + "h";
+  return Math.round(seconds / 60) + "m";
+}
+
+export function resetLabel(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const days = Math.floor(seconds / 86400), hours = Math.floor(seconds % 86400 / 3600), minutes = Math.floor(seconds % 3600 / 60);
+  if (days) return "resets in " + days + "d" + (hours ? " " + hours + "h" : "");
+  if (hours) return "resets in " + hours + "h" + (minutes ? " " + minutes + "m" : "");
+  return "resets in " + minutes + "m";
+}
+
+/** Live subscription windows for one signed-in Codex account. Network read, never a prompt. */
 export async function liveQuota(token, request = fetch) {
-  const claim = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
-  const account = claim?.["https://api.openai.com/auth"]?.chatgpt_account_id;
+  const account = identity(token)?.account;
   if (typeof account !== "string" || !account) throw new Error("Missing Codex account");
   const res = await request("https://chatgpt.com/backend-api/wham/usage", {
     redirect: "error", signal: AbortSignal.timeout(8000),
     headers: { Authorization: "Bearer " + token, "ChatGPT-Account-Id": account }
   });
-  if (!res.ok) throw new Error("Quota unavailable");
-  const {rate_limit} = await res.json();
-  return percentages(Object.fromEntries(["primary","secondary"].map(w =>
-    ["x-codex-" + w + "-used-percent", String(rate_limit?.[w + "_window"]?.used_percent)])));
+  if (!res.ok) throw new Error("Quota unavailable (HTTP " + res.status + ")");
+  const body = await res.json();
+  const limit = body?.rate_limit;
+  const lines = ["primary", "secondary"].flatMap(name => {
+    const window = limit?.[name + "_window"];
+    const percent = window?.used_percent;
+    if (typeof percent !== "number" || percent < 0 || percent > 100) return [];
+    const size = windowSize(window.limit_window_seconds);
+    const reset = resetLabel(window.reset_after_seconds ?? (window.reset_at && window.reset_at - Date.now() / 1000));
+    return [[name + ": " + percent + "% used", size && "of " + size, reset].filter(Boolean).join(", ")];
+  });
+  if (limit?.limit_reached) {
+    lines.unshift("limit reached" + (body?.rate_limit_reached_type ? ": " + body.rate_limit_reached_type : ""));
+  }
+  return lines;
 }
 
 const responses = new Set(["openai-responses", "openai-codex-responses"]);
@@ -37,7 +79,8 @@ export default async function activate(pi) {
 }
 
 export function registerAccounts(pi, factories, accounts) {
-  const ids = new Set(), codex = new Set(), priority = new Set();
+  const ids = new Set(), codex = new Set(), priority = new Set(), slots = new Map(), labels = new Map();
+  const hidden = new Set();
   let quotas = new Map(), tokens = new Map();
   const fresh = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
   const names = accountNames(accounts);
@@ -93,11 +136,47 @@ export function registerAccounts(pi, factories, accounts) {
           }
         });
       };
-      pi.registerProvider({ ...base, id, name, auth, getModels: () => models, getAllModels: () => all,
-        stream: wrap(base.stream), streamSimple: wrap(base.streamSimple) });
+      const spec = { ...base, id, name, auth, getModels: () => models, getAllModels: () => all,
+        stream: wrap(base.stream), streamSimple: wrap(base.streamSimple) };
+      slots.set(id, { id, slot, base: base.name, spec });
+      pi.registerProvider(spec);
     }
   }
-  pi.on("session_start", () => { quotas = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); priority.clear(); });
+  const rename = (entry, name) => {
+    if (entry.spec.name === name) return;
+    entry.spec.name = name;
+    // Registering the same id again replaces the provider, so no teardown is needed.
+    pi.registerProvider(entry.spec);
+  };
+  pi.on("session_start", async (_event, ctx) => {
+    quotas = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); priority.clear();
+    if (!ctx?.modelRegistry) return;
+    for (const entry of slots.values()) {
+      let status;
+      try {
+        status = ctx.modelRegistry.getProviderAuthStatus(entry.id);
+      } catch {
+        status = undefined;
+      }
+      // An unknown status keeps the slot: only an explicit "not configured" may hide it.
+      if (entry.slot && status?.configured === false) {
+        hidden.add(entry.id);
+        pi.unregisterProvider(entry.id);
+        continue;
+      }
+      if (hidden.delete(entry.id)) pi.registerProvider(entry.spec);
+      let token;
+      try {
+        token = await ctx.modelRegistry.getApiKeyForProvider(entry.id);
+      } catch {
+        token = undefined;
+      }
+      const found = identity(token);
+      if (!found?.email) continue;
+      labels.set(entry.id, [found.email, found.plan && "(" + found.plan + ")"].filter(Boolean).join(" "));
+      if (entry.slot) rename(entry, entry.base + " (" + entry.slot + " · " + found.email + ")");
+    }
+  });
   pi.on("message_end", (event) => {
     const total = tokens.get(event.message?.provider);
     const u = event.message?.usage;
@@ -108,25 +187,34 @@ export function registerAccounts(pi, factories, accounts) {
   });
   pi.registerCommand("codex-usage", { description: "Reported subscription quota and API rate limits per account",
     handler: async (args, ctx) => {
+      const readings = quotas;
       if (args.trim() === "live") {
-        const id = ctx.model?.provider;
-        if (!codex.has(id)) return ctx.ui.notify("Live subscription limits require a Codex provider, not an API key.", "warning");
-        const readings = quotas;
-        try {
-          const auth = await ctx.modelRegistry.getProviderAuth(id);
-          const usage = await liveQuota(auth?.auth.apiKey);
-          if (!usage.length) throw new Error("No quota windows");
-          readings.set(id, new Date().toISOString() + " — " + usage.join(", "));
-        } catch { return ctx.ui.notify("No live reading for the selected Codex login.", "warning"); }
+        const targets = [...codex].filter(id => !hidden.has(id));
+        if (!targets.length) return ctx.ui.notify("No signed-in Codex account to read subscription limits for.", "warning");
+        const failures = [];
+        await Promise.all(targets.map(async id => {
+          try {
+            // getApiKeyForProvider resolves OAuth access (and refreshes) as well as API keys.
+            const token = await ctx.modelRegistry.getApiKeyForProvider(id);
+            if (!token) throw new Error("not signed in");
+            const usage = await liveQuota(token);
+            if (!usage.length) throw new Error("no quota windows");
+            readings.set(id, new Date().toISOString() + " — " + usage.join(", "));
+          } catch (error) {
+            failures.push(id + ": " + (error?.message || "no reading"));
+          }
+        }));
+        if (failures.length) return ctx.ui.notify(failures.join("\n"), "warning");
       } else if (args.trim()) return ctx.ui.notify("Use /codex-usage or /codex-usage live.", "warning");
       const k = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
       ctx.ui.notify([...ids].map(id => {
+        const who = id + (labels.get(id) ? " · " + labels.get(id) : "") + (hidden.has(id) ? " (no login)" : "");
         const t = tokens.get(id);
-        if (!t.requests) return id + ": no tokens this session · " + (quotas.get(id) ?? "quota not reported this session");
+        if (!t.requests) return who + ": no tokens this session · " + (readings.get(id) ?? "quota not reported this session");
         const billed = t.input + t.cacheRead + t.cacheWrite;
-        return id + ": " + (Math.round(100 * t.cacheRead / billed) || 0) + "% of prompt cached · " + k(billed) + " prompt · "
+        return who + ": " + (Math.round(100 * t.cacheRead / billed) || 0) + "% of prompt cached · " + k(billed) + " prompt · "
           + k(t.output) + " output (" + k(t.reasoning) + " reasoning) · " + t.requests + " requests\n"
-          + id + " quota: " + (quotas.get(id) ?? "not reported this session");
+          + id + " quota: " + (readings.get(id) ?? "not reported this session");
       }).join("\n"), "info");
     }
   });
