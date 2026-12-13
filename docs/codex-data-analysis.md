@@ -50,12 +50,17 @@ someone ran `/codex-usage live`. The app reads
 `x-codex-<window>-window-minutes` off the same response; so does the extension now,
 and the footer is right from the first request without a network read.
 
-**Credits and a reached limit.** Only the headers report
-`x-codex-credits-{has-credits,unlimited,balance}` and
-`x-codex-rate-limit-reached-type`. `headerCredits` turns them into the plain text
-that `/codex-usage` already lists per account (`credits left: 1234`,
-`credits unlimited`, `no credits`, `limit reached: primary`); they ride on the
-existing `onResponse` path, so there is still no polling.
+**Credits, a reached limit, window sizes and reset times.** Only the headers
+report `x-codex-credits-{has-credits,unlimited,balance}`,
+`x-codex-rate-limit-reached-type` and `x-codex-<window>-reset-at`. One parser
+(`quotaObservation`) now turns a whole response header set into typed dimensions —
+`subscription-used`, `subscription-window`, `subscription-resets-at`,
+`rate-limit-remaining`, `subscription-limit-reached`, `credits-remaining`,
+`credits-unlimited` — and `describeQuota` renders the text `/codex-usage` prints
+(`credits left: 1234`, `credits unlimited`, `limit reached: primary`,
+`primary resets in 1h`). Both ride the existing `onResponse` path, so there is
+still no polling, and `/codex-usage json` carries the same values as typed
+observations.
 
 Both have tests in `test/headers.test.js`.
 
@@ -72,8 +77,8 @@ Both have tests in `test/headers.test.js`.
 
 ## Left unused, deliberately
 
-- `x-codex-<window>-reset-at` and `x-codex-limit-name`: the footer stays short
-  (`5h 0% · 7d 16%`), and `/codex-usage live` already reports reset times.
+- `x-codex-limit-name`: the plan and the limit id already come from the JWT and
+  the subscription endpoint.
 - `x-codex-promo-message`: promotional text does not belong in a footer.
 - `spend_control_reached` / `individual_limit`: null on this account; adding a field
   for a state nobody reaches is speculative.
