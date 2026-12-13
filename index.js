@@ -1,6 +1,6 @@
 import { providers } from "./pi-ai.js";
 
-import { emptyUsage, addUsage, quotaObservation, describeQuota, sessionUsageSnapshot } from "./usage.js";
+import { emptyUsage, addMessageUsage, quotaObservation, describeQuota, sessionUsageSnapshot } from "./usage.js";
 
 export function percentages(headers) {
   return describeQuota(quotaObservation(headers, { subscriptionOnly: true }));
@@ -99,7 +99,7 @@ export function registerAccounts(pi, factories, accounts) {
     const total = tokens.get(event.message?.provider);
     const u = event.message?.usage;
     if (!total || !u) return;
-    addUsage(total, u);
+    addMessageUsage(total, event.message);
   });
   pi.registerCommand("codex-usage", { description: "Reported subscription quota and API rate limits per account",
     handler: async (args, ctx) => {

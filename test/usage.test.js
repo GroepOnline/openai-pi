@@ -66,3 +66,22 @@ test("JSON command is local, account-isolated, resets between sessions and never
   await commands["codex-usage"].handler("json", ctx);
   assert.ok(JSON.parse(raw).accounts.every(a => a.usage === null && a.quota === null));
 });
+
+test("an aborted zero-usage placeholder counts the request but leaves token counts unknown", () => {
+  const events = {}, commands = {}, registered = [];
+  const pi = { on: (name, fn) => { events[name] = fn; }, registerCommand: (name, cmd) => { commands[name] = cmd; }, registerProvider: provider => registered.push(provider) };
+  const model = { id: "fixture", api: "openai-responses", name: "Fixture" };
+  const stream = (m, _c, opts) => ({ m, opts });
+  registerAccounts(pi, [() => ({ id: "openai", name: "OpenAI", auth: {}, getModels: () => [model], getAllModels: () => [model], stream, streamSimple: stream })], "work");
+  const work = registered.find(p => p.id === "openai-work");
+  events.message_end({ message: { provider: work.id, stopReason: "aborted", usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 } } });
+  let raw;
+  const ctx = { ui: { notify: message => { raw = message; } }, modelRegistry: {} };
+  return commands["codex-usage"].handler("json", ctx).then(() => {
+    const account = JSON.parse(raw).accounts.find(a => a.provider === work.id);
+    assert.equal(account.usage.requests, 1);
+    assert.equal(account.usage.prompt, null);
+    assert.equal(account.usage.output, null);
+  });
+});
+

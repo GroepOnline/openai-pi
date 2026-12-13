@@ -16,6 +16,16 @@ export function addUsage(total, usage) {
   return true;
 }
 
+export function addMessageUsage(total, message) {
+  const usage = message?.usage;
+  if (!usage || typeof usage !== "object") return false;
+  const abortedPlaceholder = message.stopReason === "aborted" && tokenKeys.every(key => (usage[key] ?? 0) === 0);
+  if (!abortedPlaceholder) return addUsage(total, usage);
+  if (!Number.isSafeInteger(total.requests + 1)) return false;
+  total.requests++;
+  return true;
+}
+
 export function quotaObservation(headers, { subscriptionOnly = false, source = "response-headers", observedAt = new Date().toISOString() } = {}) {
   const values = [];
   if (!headers || typeof headers !== "object") return null;
