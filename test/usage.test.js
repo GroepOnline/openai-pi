@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyUsage, addUsage, quotaObservation, sessionUsageSnapshot } from "../usage.js";
+import { emptyUsage, addUsage, quotaObservation, liveUsageObservation, sessionUsageSnapshot } from "../usage.js";
 import { registerAccounts } from "../index.js";
 
 test("typed local quota values do not mix units, invent data, or retain other headers", () => {
@@ -20,6 +20,20 @@ test("typed local quota values do not mix units, invent data, or retain other he
   });
   assert.equal(quotaObservation({ authorization: "fixture-secret" }), null);
   assert.equal(quotaObservation({ "x-ratelimit-remaining-requests": "3" }, { subscriptionOnly: true }), null);
+});
+
+test("live subscription windows become typed observations without losing a reached limit", () => {
+  assert.deepEqual(liveUsageObservation({
+    windows: { primary: { percent: 0, size: "5h" }, secondary: { percent: 16, size: "7d" } },
+    limitReached: true, limitReachedType: "primary",
+  }, { observedAt: "2026-12-13T12:00:00Z" }), {
+    source: "live-subscription", observedAt: "2026-12-13T12:00:00Z",
+    values: [
+      { dimension: "subscription-used", window: "primary", unit: "percent", value: 0 },
+      { dimension: "subscription-used", window: "secondary", unit: "percent", value: 16 },
+      { dimension: "subscription-limit-reached", unit: "boolean", value: true, window: "primary" },
+    ],
+  });
 });
 
 test("unknown counters stay absent and invalid observations cannot poison or partially mutate totals", () => {

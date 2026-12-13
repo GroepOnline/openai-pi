@@ -1,7 +1,7 @@
 import { zstdDecompressSync } from 'node:zlib';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import activate,{registerAccounts,percentages,liveQuota} from '../index.js';
+import activate,{registerAccounts,percentages,liveQuota,identity,footerText} from '../index.js';
 
 test('live quota stays on the account origin and rejects redirects',async()=>{
  const payload=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
@@ -10,13 +10,15 @@ test('live quota stays on the account origin and rejects redirects',async()=>{
    assert.equal(opts.headers.Authorization,"Bearer mock."+payload+".mock");
    assert.equal(opts.headers["ChatGPT-Account-Id"],"fixture");
    return {ok:true,json:async()=>({rate_limit:{primary_window:{used_percent:12}}})};
- });assert.deepEqual(got,["primary: 12% used"]);
+ });assert.deepEqual(got.lines,["primary: 12% used"]);
  await assert.rejects(liveQuota("invalid",()=>assert.fail("no request for malformed credentials")));
 });
 function harness() {
-  const providers=[], commands={},events={};
-  return {providers,commands,events,pi:{registerProvider:p=>providers.push(p),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
+  const providers=[], removed=[], commands={},events={};
+  return {providers,removed,commands,events,pi:{registerProvider:p=>providers.push(p),unregisterProvider:id=>removed.push(id),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
 }
+const claim=fields=>Buffer.from(JSON.stringify(fields)).toString("base64url");
+const tokenFor=(email,plan='team')=>'mock.'+claim({"https://api.openai.com/auth":{chatgpt_account_id:"fixture",chatgpt_plan_type:plan},"https://api.openai.com/profile":{email}})+'.mock';
 test('native catalog keeps non-chat operations and shows named accounts and Fast aliases',async()=>{
  const h=harness(); await activate(h.pi);
  for (const id of ['openai','openai-codex']) {
@@ -79,6 +81,72 @@ test('real Pi transports send the original model and priority on named API and s
    assert.equal(observed?.model,fast.id.slice(0,-5),id+': '+result.errorMessage);
    assert.equal(observed.service_tier,'priority');
  }
+});
+test('identity names the account behind a slot and live windows carry size and reset',async()=>{
+ const token=tokenFor("info@example.test");
+ assert.deepEqual(identity(token),{account:"fixture",email:"info@example.test",plan:"team"});
+ assert.equal(identity("not-a-token"),undefined);
+ const lines=(await liveQuota(token,async()=>({ok:true,status:200,json:async()=>({rate_limit:{limit_reached:false,
+   primary_window:{used_percent:0,limit_window_seconds:18000,reset_after_seconds:18000},
+   secondary_window:{used_percent:16,limit_window_seconds:604800,reset_after_seconds:555012}}})}))).lines;
+ assert.deepEqual(lines,["primary: 0% used, of 5h, resets in 5h","secondary: 16% used, of 7d, resets in 6d 10h"]);
+ assert.equal(footerText({primary:{percent:0,size:"5h"},secondary:{percent:16,size:"7d"}}),"5h 0% · 7d 16%");
+ const limited=(await liveQuota(token,async()=>({ok:true,status:200,json:async()=>({rate_limit_reached_type:"primary",rate_limit:{limit_reached:true}})}))).lines;
+ assert.deepEqual(limited,["limit reached: primary"]);
+ await assert.rejects(liveQuota(token,async()=>({ok:false,status:401,json:async()=>({})})),/HTTP 401/);
+});
+test('session start hides slots without their own login and labels the signed-in account',async()=>{
+ const h=harness(),token=tokenFor("info@example.test"),model={id:'fixture',api:'openai-codex-responses',name:'Fixture'};
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{},getModels:()=>[model],getAllModels:()=>[model],stream:()=>{},streamSimple:()=>{}});
+ registerAccounts(h.pi,[factory],'work,studio');
+ const ctx={modelRegistry:{
+   getProviderAuthStatus:id=>({configured:id!=='openai-codex-studio'}),
+   getApiKeyForProvider:async id=>id==='openai-codex-studio'?undefined:token}};
+ const usage={ui:{notify:m=>{usage.message=m}},model:undefined};
+ await h.events.session_start({},ctx);
+ assert.deepEqual(h.removed,['openai-codex-studio']);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'OpenAI Codex (work · info@example.test)');
+ await h.commands['codex-usage'].handler('',usage);
+ assert.match(usage.message,/openai-codex-work · info@example\.test \(team\)/);
+ assert.match(usage.message,/openai-codex-studio \(no login\)/);
+});
+test('live usage reads every signed-in Codex account, not only the selected model',async()=>{
+ const h=harness();await activate(h.pi);
+ const real=globalThis.fetch;
+ globalThis.fetch=async()=>({ok:true,status:200,json:async()=>({rate_limit:{primary_window:{used_percent:7}}})});
+ try{
+   const ctx={model:{provider:'openai',api:'openai-responses'},ui:{notify:m=>{ctx.message=m}},
+     modelRegistry:{getProviderAuthStatus:()=>({configured:true}),
+       getApiKeyForProvider:async id=>id.startsWith('openai-codex')?tokenFor('info@example.test'):undefined}};
+   await h.commands['codex-usage'].handler('live',ctx);
+   assert.match(ctx.message,/openai-codex-work: no tokens this session · .*primary: 7% used/);
+   assert.match(ctx.message,/openai-codex-personal: no tokens this session · .*primary: 7% used/);
+ }finally{globalThis.fetch=real;}
+});
+test('the footer status follows the selected account and stays plain text for Wishcraft',async()=>{
+ const h=harness(),model={id:'fixture',api:'openai-codex-responses',name:'Fixture'},token=tokenFor('info@example.test');
+ const stream=(_m,_c,opts)=>({opts});
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{},getModels:()=>[model],getAllModels:()=>[model],stream,streamSimple:stream});
+ registerAccounts(h.pi,[factory],'work');
+ const statuses={};
+ const ctx={model:{...model,provider:'openai-codex-work'},ui:{notify:()=>{},setStatus:(key,value)=>{statuses[key]=value}},
+   modelRegistry:{getProviderAuthStatus:()=>({configured:true}),getApiKeyForProvider:async()=>token}};
+ const real=globalThis.fetch;
+ globalThis.fetch=async()=>({ok:true,status:200,json:async()=>({rate_limit:{
+   primary_window:{used_percent:0,limit_window_seconds:18000},secondary_window:{used_percent:16,limit_window_seconds:604800}}})});
+ try{
+   await h.events.session_start({},ctx);
+   await h.commands['codex-usage'].handler('live',ctx);
+   assert.equal(statuses.codex,'work 5h 0% · 7d 16%');
+   const work=h.providers.filter(p=>p.id==='openai-codex-work').at(-1);
+   const call=work.stream(ctx.model,{},{});
+   await call.opts.onResponse({headers:{'x-codex-primary-used-percent':'5','x-codex-secondary-used-percent':'31'}});
+   h.events.message_end({message:{provider:'openai-codex-work'}},ctx);
+   assert.equal(statuses.codex,'work 5h 5% · 7d 31%');
+   h.events.model_select({}, {...ctx, model:{provider:'openai',api:'openai-responses'}});
+   assert.equal(statuses.codex,undefined);
+   assert.doesNotMatch(String(statuses.codex),/[\u001b[]/);
+ }finally{globalThis.fetch=real;}
 });
 test('auth failures propagate from the chosen slot; no other stream runs',()=>{
  const h=harness(),called=[];const m={id:'g',name:'G',api:'openai-codex-responses'};

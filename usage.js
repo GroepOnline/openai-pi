@@ -44,6 +44,20 @@ export function quotaObservation(headers, { subscriptionOnly = false, source = "
   return values.length ? { source, observedAt, values } : null;
 }
 
+export function liveUsageObservation(reading, { observedAt = new Date().toISOString() } = {}) {
+  const values = [];
+  for (const window of ["primary", "secondary"]) {
+    const percent = reading?.windows?.[window]?.percent;
+    if (typeof percent === "number" && percent >= 0 && percent <= 100) {
+      values.push({ dimension: "subscription-used", window, unit: "percent", value: percent });
+    }
+  }
+  if (reading?.limitReached) {
+    values.push({ dimension: "subscription-limit-reached", unit: "boolean", value: true, ...(reading.limitReachedType ? { window: reading.limitReachedType } : {}) });
+  }
+  return values.length ? { source: "live-subscription", observedAt, values } : null;
+}
+
 export function describeQuota(observation) {
   return observation?.values.map(value => value.dimension === "subscription-used"
     ? value.window + ": " + value.value + "% used"
