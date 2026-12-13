@@ -55,7 +55,7 @@ test('both stream paths map aliases, preserve normal calls and report isolated o
  await h.commands['codex-usage'].handler('',ctx);assert.match(ctx.message,/openai-red: .*secondary: 29% used, requests remaining: 42/);assert.doesNotMatch(ctx.message,/never-log/);
  h.events.session_start();await normal.opts.onResponse({headers:{'x-codex-primary-used-percent':'55'}});
  await h.commands['codex-usage'].handler('',ctx);assert.doesNotMatch(ctx.message,/% used/);
- for(const [i,u] of [{input:1000,cacheRead:0,output:50},{input:200,cacheRead:800,output:50,reasoning:20}].entries())
+ for(const [i,u] of [{input:1000,cacheRead:0,cacheWrite:0,output:50,reasoning:0},{input:200,cacheRead:800,cacheWrite:0,output:50,reasoning:20}].entries())
    h.events.message_end({message:{provider:red.id,usage:u}});
  h.events.message_end({message:{provider:'other',usage:{input:9999,cacheRead:0,output:0}}});
  await h.commands['codex-usage'].handler('',ctx);

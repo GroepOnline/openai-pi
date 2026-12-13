@@ -1,4 +1,5 @@
 import { providers } from "./pi-ai.js";
+import { emptyUsage, addMessageUsage, quotaObservation, liveUsageObservation, sessionUsageSnapshot } from "./usage.js";
 
 export function percentages(headers) {
   return ["primary", "secondary"].flatMap(window => {
@@ -63,7 +64,7 @@ export async function liveQuota(token, request = fetch) {
   if (limit?.limit_reached) {
     lines.unshift("limit reached" + (body?.rate_limit_reached_type ? ": " + body.rate_limit_reached_type : ""));
   }
-  return { lines, windows };
+  return { lines, windows, limitReached: Boolean(limit?.limit_reached), limitReachedType: body?.rate_limit_reached_type };
 }
 
 /** Percentages from the response headers of a request that already ran. */
@@ -104,8 +105,8 @@ export default async function activate(pi) {
 export function registerAccounts(pi, factories, accounts) {
   const ids = new Set(), codex = new Set(), priority = new Set(), slots = new Map(), labels = new Map();
   const hidden = new Set();
-  let quotas = new Map(), tokens = new Map(), windows = new Map(), ui, active;
-  const fresh = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+  let quotas = new Map(), quotaObservations = new Map(), tokens = new Map(), windows = new Map(), ui, active;
+  const fresh = emptyUsage;
   // One footer key for the selected account, so Pi's footer and Wishcraft's
   // extension statuses show the same quota without a second source of truth.
   const publish = () => {
@@ -152,7 +153,7 @@ export function registerAccounts(pi, factories, accounts) {
         const original = aliases.get(model.id);
         const wire = original ? { ...model, id: original.id, name: original.name } : model;
         const fast = responses.has(wire.api) && (Boolean(original) || priority.has(id));
-        const sessionQuotas = quotas;
+        const sessionQuotas = quotas, sessionQuotaObservations = quotaObservations;
         return stream(wire, context, {
           ...opts, ...(fast && { serviceTier: "priority" }),
           async onPayload(payload, m) {
@@ -161,6 +162,8 @@ export function registerAccounts(pi, factories, accounts) {
           },
           async onResponse(res, m) {
             const usage = percentages(res.headers);
+            const observation = quotaObservation(res.headers, { subscriptionOnly: codex.has(id) });
+            if (observation) sessionQuotaObservations.set(id, observation);
             const observed = headerWindows(res.headers);
             if (Object.keys(observed).length) windows.set(id, observed);
             if (!codex.has(id)) {
@@ -187,7 +190,7 @@ export function registerAccounts(pi, factories, accounts) {
     pi.registerProvider(entry.spec);
   };
   pi.on("session_start", async (_event, ctx) => {
-    quotas = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); windows = new Map(); priority.clear();
+    quotas = new Map(); quotaObservations = new Map(); tokens = new Map([...ids].map(id => [id, fresh()])); windows = new Map(); priority.clear();
     ui = ctx?.ui; active = ctx?.model?.provider;
     publish();
     if (!ctx?.modelRegistry) return;
@@ -230,7 +233,10 @@ export function registerAccounts(pi, factories, accounts) {
     if (!token) throw new Error("not signed in");
     const reading = await liveQuota(token);
     if (!reading.lines.length) throw new Error("no quota windows");
-    quotas.set(id, new Date().toISOString() + " — " + reading.lines.join(", "));
+    const observedAt = new Date().toISOString();
+    quotas.set(id, observedAt + " — " + reading.lines.join(", "));
+    const observation = liveUsageObservation(reading, { observedAt });
+    if (observation) quotaObservations.set(id, observation);
     if (Object.keys(reading.windows).length) windows.set(id, reading.windows);
     publish();
     return reading;
@@ -245,9 +251,7 @@ export function registerAccounts(pi, factories, accounts) {
     if (ctx?.ui) ui = ctx.ui;
     publish();
     if (!total || !u) return;
-    total.requests++;
-    for (const key of ["input", "output", "cacheRead", "cacheWrite"]) total[key] += u[key] || 0;
-    total.reasoning += u.reasoning || 0;
+    addMessageUsage(total, event.message);
   });
   pi.registerCommand("codex-usage", { description: "Reported subscription quota and API rate limits per account",
     handler: async (args, ctx) => {
@@ -265,15 +269,18 @@ export function registerAccounts(pi, factories, accounts) {
         }));
         publish();
         if (failures.length) return ctx.ui.notify(failures.join("\n"), "warning");
-      } else if (args.trim()) return ctx.ui.notify("Use /codex-usage or /codex-usage live.", "warning");
+      } else if (args.trim() === "json") {
+        return ctx.ui.notify(JSON.stringify(sessionUsageSnapshot(ids, tokens, quotaObservations), null, 2), "info");
+      } else if (args.trim()) return ctx.ui.notify("Use /codex-usage, /codex-usage live or /codex-usage json.", "warning");
       const k = n => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
       ctx.ui.notify([...ids].map(id => {
         const who = id + (labels.get(id) ? " · " + labels.get(id) : "") + (hidden.has(id) ? " (no login)" : "");
         const t = tokens.get(id);
         if (!t.requests) return who + ": no tokens this session · " + (readings.get(id) ?? "quota not reported this session");
-        const billed = t.input + t.cacheRead + t.cacheWrite;
-        return who + ": " + (Math.round(100 * t.cacheRead / billed) || 0) + "% of prompt cached · " + k(billed) + " prompt · "
-          + k(t.output) + " output (" + k(t.reasoning) + " reasoning) · " + t.requests + " requests\n"
+        const u = sessionUsageSnapshot([id], tokens, quotaObservations).accounts[0].usage;
+        const fmt = n => n === null ? "unknown" : k(n);
+        return who + ": " + (u.cachedPromptFraction === null ? "unknown" : Math.round(100 * u.cachedPromptFraction) + "%") + " of prompt cached · " + fmt(u.prompt) + " prompt · "
+          + fmt(u.output) + " output (" + fmt(u.reasoning) + " reasoning) · " + t.requests + " requests\n"
           + id + " quota: " + (readings.get(id) ?? "not reported this session");
       }).join("\n"), "info");
     }

@@ -63,3 +63,16 @@ test('an explicitly managed install without a version marker reports the marker 
     else process.env.PI_MANAGED_INSTALL_ROOT = previous;
   }
 });
+
+test('rejects invalid version markers before attempting a provider import', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'openai-pi-invalid-version-'));
+  const previous = process.env.PI_MANAGED_INSTALL_ROOT;
+  process.env.PI_MANAGED_INSTALL_ROOT = root;
+  try {
+    writeFileSync(join(root, 'current-version'), '9.9.9/../../outside\n');
+    await assert.rejects(providers(), /unreadable Pi current-version/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_MANAGED_INSTALL_ROOT;
+    else process.env.PI_MANAGED_INSTALL_ROOT = previous;
+  }
+});
