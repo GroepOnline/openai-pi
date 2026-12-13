@@ -75,6 +75,18 @@ export function headerWindows(headers) {
 }
 
 /** Compact form for a Pi footer status. Plain text: Wishcraft renders extension statuses verbatim. */
+/**
+ * Lifetimes for the two prompt-cache tiers Pi tracks. OpenAI caches a prefix for
+ * five minutes by default and for 24 hours when retention is long, or for 30
+ * minutes when the model accepts an explicit `prompt_cache_options.ttl`. Pi picks
+ * the wire form from `compat.supportsExplicitPromptCacheMode`, so the declared
+ * long tier has to follow the same flag: without a long tier, Pi has no lifetime
+ * for long retention and silently stops warming the cache.
+ */
+export function promptCacheTiers(model) {
+  return { short: 300, long: model?.compat?.supportsExplicitPromptCacheMode ? 1800 : 86400 };
+}
+
 export function footerText(windows) {
   return ["primary", "secondary"].flatMap(name => {
     const window = windows?.[name];
@@ -128,7 +140,7 @@ export function registerAccounts(pi, factories, accounts) {
       if (base.id === "openai-codex") codex.add(id);
       // OpenAI caches every prompt prefix automatically for a few minutes; without a
       // declared lifetime Pi never warms an OpenAI entry. Conservative end of the published range.
-      const chat = base.getModels().map(m => ({ ...m, provider: id, promptCache: m.promptCache ?? { short: 300 } }));
+      const chat = base.getModels().map(m => ({ ...m, provider: id, promptCache: m.promptCache ?? promptCacheTiers(m) }));
       const originalIds = new Set(chat.map(m => m.id));
       const aliases = new Map();
       for (const m of chat) {
