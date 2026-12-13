@@ -67,14 +67,37 @@ export async function liveQuota(token, request = fetch) {
   return { lines, windows, limitReached: Boolean(limit?.limit_reached), limitReachedType: body?.rate_limit_reached_type };
 }
 
-/** Percentages from the response headers of a request that already ran. */
+// The app-server itself reads these names off every response (x-codex-<window>-…),
+// so the footer can carry real window sizes without a network read.
+function headerWindowSize(headers, name) {
+  const raw = headers["x-codex-" + name + "-window-minutes"];
+  if (typeof raw !== "string" || !/^\d{1,6}$/.test(raw)) return undefined;
+  const minutes = Number(raw);
+  return minutes > 0 ? windowSize(minutes * 60) : undefined;
+}
+
+/** Percentages and window sizes from the response headers of a request that already ran. */
 export function headerWindows(headers) {
   const windows = {};
   for (const name of ["primary", "secondary"]) {
     const raw = headers["x-codex-" + name + "-used-percent"];
-    if (typeof raw === "string" && /^\d+(\.\d+)?$/.test(raw) && Number(raw) <= 100) windows[name] = { percent: Number(raw) };
+    if (typeof raw !== "string" || !/^\d+(\.\d+)?$/.test(raw) || Number(raw) > 100) continue;
+    windows[name] = { percent: Number(raw), size: headerWindowSize(headers, name) };
   }
   return windows;
+}
+
+/** Credits and a reached limit, which only the response headers report. */
+export function headerCredits(headers) {
+  const parts = [];
+  const reached = headers["x-codex-rate-limit-reached-type"];
+  if (typeof reached === "string" && reached) parts.push("limit reached: " + reached);
+  const unlimited = headers["x-codex-credits-unlimited"] === "true";
+  const balance = headers["x-codex-credits-balance"];
+  if (unlimited) parts.push("credits unlimited");
+  else if (typeof balance === "string" && /^\d{1,16}$/.test(balance)) parts.push("credits left: " + balance);
+  else if (headers["x-codex-credits-has-credits"] === "false") parts.push("no credits");
+  return parts;
 }
 
 /** Compact form for a Pi footer status. Plain text: Wishcraft renders extension statuses verbatim. */
@@ -166,6 +189,8 @@ export function registerAccounts(pi, factories, accounts) {
             if (observation) sessionQuotaObservations.set(id, observation);
             const observed = headerWindows(res.headers);
             if (Object.keys(observed).length) windows.set(id, observed);
+            const extra = headerCredits(res.headers);
+            if (extra.length) usage.push(...extra);
             if (!codex.has(id)) {
               for (const key of ["requests", "tokens"]) {
                 const remaining = res.headers["x-ratelimit-remaining-" + key];
