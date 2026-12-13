@@ -113,7 +113,11 @@ export function registerAccounts(pi, factories, accounts) {
     const id = active && codex.has(active) && !hidden.has(active) ? active : undefined;
     const text = id && windows.get(id) ? footerText(windows.get(id)) : "";
     const label = id === "openai-codex" ? "codex" : id?.slice("openai-codex-".length);
-    ui.setStatus("codex", text && label && label + " " + text || undefined);
+    try {
+      ui.setStatus("codex", text && label && label + " " + text || undefined);
+    } catch {
+      // A late read after the session closed must not surface as an error.
+    }
   };
   const names = accountNames(accounts);
   for (const factory of factories) {
