@@ -3,14 +3,6 @@ import { emptyUsage, addMessageUsage, quotaObservation, liveUsageObservation, se
 // The window and reset labels are also the extension's public helpers.
 export { windowSize, resetLabel };
 
-export function percentages(headers) {
-  return ["primary", "secondary"].flatMap(window => {
-    const raw = headers["x-codex-" + window + "-used-percent"];
-    if (typeof raw !== "string" || !/^\d+(\.\d+)?$/.test(raw) || Number(raw) > 100) return [];
-    return [window + ": " + Number(raw) + "% used"];
-  });
-}
-
 /** Which account an access token really belongs to. Slot names say nothing about that. */
 export function identity(token) {
   if (typeof token !== "string" || !token.includes(".")) return undefined;

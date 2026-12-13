@@ -1,7 +1,7 @@
 import { zstdDecompressSync } from 'node:zlib';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import activate,{registerAccounts,percentages,liveQuota,identity,footerText} from '../index.js';
+import activate,{registerAccounts,liveQuota,identity,footerText} from '../index.js';
 
 test('live quota stays on the account origin and rejects redirects',async()=>{
  const payload=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
@@ -153,5 +153,5 @@ test('auth failures propagate from the chosen slot; no other stream runs',()=>{
  const bad=model=>{called.push(model.provider);throw Error('not signed in')};
  registerAccounts(h.pi,[()=>({id:'openai-codex',auth:{},getModels:()=>[m],getAllModels:()=>[m],stream:bad,streamSimple:bad})],'work');
  const work=h.providers[1];assert.throws(()=>work.streamSimple(work.getModels()[1],{},{}),/not signed in/);assert.deepEqual(called,['openai-codex-work']);
- assert.deepEqual(percentages({'x-codex-secondary-used-percent':'101'}),[]);
+
 });
