@@ -85,3 +85,15 @@ test("an aborted zero-usage placeholder counts the request but leaves token coun
   });
 });
 
+test("JSON command uses copyable multiline JSON", async () => {
+  const events = {}, commands = {}, registered = [];
+  const pi = { on: (name, fn) => { events[name] = fn; }, registerCommand: (name, cmd) => { commands[name] = cmd; }, registerProvider: provider => registered.push(provider) };
+  const model = { id: "fixture", api: "openai-responses", name: "Fixture" };
+  const stream = (m, _c, opts) => ({ m, opts });
+  registerAccounts(pi, [() => ({ id: "openai", name: "OpenAI", auth: {}, getModels: () => [model], getAllModels: () => [model], stream, streamSimple: stream })], "work");
+  let raw;
+  const ctx = { ui: { notify: message => { raw = message; } }, modelRegistry: {} };
+  await commands["codex-usage"].handler("json", ctx);
+  assert.ok(raw.includes("\n  \"schemaVersion\""));
+  assert.doesNotThrow(() => JSON.parse(raw));
+});

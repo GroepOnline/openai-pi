@@ -114,7 +114,7 @@ export function registerAccounts(pi, factories, accounts) {
           readings.set(id, observation);
         } catch { return ctx.ui.notify("No live reading for the selected Codex login.", "warning"); }
       } else if (args.trim() === "json") {
-        return ctx.ui.notify(JSON.stringify(sessionUsageSnapshot(ids, tokens, quotas)), "info");
+        return ctx.ui.notify(JSON.stringify(sessionUsageSnapshot(ids, tokens, quotas), null, 2), "info");
       } else if (args.trim()) return ctx.ui.notify("Use /codex-usage, /codex-usage live or /codex-usage json.", "warning");
       const quotaText = id => {
         const observation = quotas.get(id);
