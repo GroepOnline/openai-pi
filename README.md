@@ -18,6 +18,19 @@ In Wishcraft the value can stay in the shared extension statuses or get its own 
 
 **Caching and tokens.** Every OpenAI model the extension offers declares both prompt-cache tiers: five minutes for the short one — Pi's conservative end of OpenAI's published range — and the lifetime of the long one, 24 hours, or 30 minutes for a model that accepts `prompt_cache_options.ttl`. Pi picks that wire form from the model's own compatibility flag, so the declared tier follows the same flag; without it Pi would have no lifetime for long retention and quietly stop warming the cache when `PI_CACHE_RETENTION=long` is set. With both tiers declared, Pi's cache warming and cache-miss notices apply to OpenAI in either mode. Named slots share the session's cache key with the native provider, so switching between a slot and the native model, or between a model and its `-fast` alias, keeps the cached prefix. `/codex-usage` adds per account: the share of prompt tokens served from cache, prompt, output and reasoning token counts, and the number of requests in this session. A warm request costs one cached read of the prompt; Pi sends it only when it expects to save more than it spends.
 
+**Cost.** `npm run bench` measures what the extension adds to a live session, median of seven rounds of five thousand iterations, on a busy laptop:
+
+| path | median |
+|---|---|
+| one response, parsed and rendered | 3.3 µs |
+| one response, headers to typed observations | 2.4 µs |
+| end-to-end through a wrapped slot's `onResponse` | 15.3 µs |
+| one message of token accounting | 0.5 µs |
+| footer text per status publish | 0.5 µs |
+| snapshot of twelve accounts | 8.4 µs |
+
+Against a request that takes hundreds of milliseconds, none of that is where time goes, and the numbers say what *not* to optimise: building the four header patterns per call costs 0.4 µs, so compiling them at module load was a readability change, not a speed fix. `npm run bench:check` runs the same cases with 10-20x headroom and fails on a regression, in CI next to the tests.
+
 **Pi versions.** The extension reads the provider modules of the Pi release it runs on (from `PI_MANAGED_INSTALL_ROOT` and that install's `current-version`), so a Pi upgrade needs no reinstall and cannot leave it pointing at an older copy. Pi 1.9.x or newer is required; outside a managed install the `@earendil-works/pi-ai` peer dependency is used. If neither resolves, loading fails with the paths it tried instead of silently dropping the extension.
 
 **Install.** `pi install /path/to/this/checkout` adds the checkout as a Pi package and keeps it on its `main`, so Pi loads `index.js` from the working tree and a `git pull` is the update. Test offline with `npm ci --ignore-scripts && npm test`.

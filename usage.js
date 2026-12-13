@@ -41,7 +41,10 @@ export function addMessageUsage(total, message) {
   return true;
 }
 
-const isInt = (raw, max) => typeof raw === "string" && new RegExp("^\\d{1," + max + "}$").test(raw) && Number.isSafeInteger(Number(raw));
+// Precompiled: the header path runs on every response, so it must not build a
+// RegExp per call.
+const INT_1_6 = /^\d{1,6}$/, INT_1_12 = /^\d{1,12}$/, INT_1_16 = /^\d{1,16}$/;
+const isInt = (raw, pattern) => typeof raw === "string" && pattern.test(raw) && Number.isSafeInteger(Number(raw));
 
 export function quotaObservation(headers, { subscriptionOnly = false, source = "response-headers", observedAt = new Date().toISOString() } = {}) {
   const values = [];
@@ -52,17 +55,17 @@ export function quotaObservation(headers, { subscriptionOnly = false, source = "
       values.push({ dimension: "subscription-used", window, unit: "percent", value: Number(raw) });
     }
     const minutes = headers["x-codex-" + window + "-window-minutes"];
-    if (isInt(minutes, 6) && Number(minutes) > 0) {
+    if (isInt(minutes, INT_1_6) && Number(minutes) > 0) {
       values.push({ dimension: "subscription-window", window, unit: "minutes", value: Number(minutes) });
     }
     const resetsAt = headers["x-codex-" + window + "-reset-at"];
-    if (isInt(resetsAt, 12) && Number(resetsAt) > 0) {
+    if (isInt(resetsAt, INT_1_12) && Number(resetsAt) > 0) {
       values.push({ dimension: "subscription-resets-at", window, unit: "unix-seconds", value: Number(resetsAt) });
     }
   }
   if (!subscriptionOnly) for (const dimension of ["requests", "tokens"]) {
     const raw = headers["x-ratelimit-remaining-" + dimension];
-    if (isInt(raw, 16)) values.push({ dimension: "rate-limit-remaining", unit: dimension, value: Number(raw) });
+    if (isInt(raw, INT_1_16)) values.push({ dimension: "rate-limit-remaining", unit: dimension, value: Number(raw) });
   }
   const reached = headers["x-codex-rate-limit-reached-type"];
   if (typeof reached === "string" && reached) {
@@ -70,7 +73,7 @@ export function quotaObservation(headers, { subscriptionOnly = false, source = "
   }
   // Credits are only ever reported on the wire, never by the subscription endpoint.
   const balance = headers["x-codex-credits-balance"];
-  if (isInt(balance, 16)) values.push({ dimension: "credits-remaining", unit: "credits", value: Number(balance) });
+  if (isInt(balance, INT_1_16)) values.push({ dimension: "credits-remaining", unit: "credits", value: Number(balance) });
   else if (headers["x-codex-credits-unlimited"] === "true") values.push({ dimension: "credits-unlimited", unit: "boolean", value: true });
   else if (headers["x-codex-credits-has-credits"] === "false") values.push({ dimension: "credits-remaining", unit: "credits", value: 0 });
   return values.length ? { source, observedAt, values } : null;
