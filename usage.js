@@ -1,4 +1,19 @@
 /** Local session observations, not a second telemetry exporter or billing ledger. */
+export function windowSize(seconds) {
+  if (typeof seconds !== "number" || seconds <= 0) return undefined;
+  if (seconds % 86400 === 0) return seconds / 86400 + "d";
+  if (seconds % 3600 === 0) return seconds / 3600 + "h";
+  return Math.round(seconds / 60) + "m";
+}
+
+export function resetLabel(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const days = Math.floor(seconds / 86400), hours = Math.floor(seconds % 86400 / 3600), minutes = Math.floor(seconds % 3600 / 60);
+  if (days) return "resets in " + days + "d" + (hours ? " " + hours + "h" : "");
+  if (hours) return "resets in " + hours + "h" + (minutes ? " " + minutes + "m" : "");
+  return "resets in " + minutes + "m";
+}
+
 const tokenKeys = ["input", "output", "cacheRead", "cacheWrite", "reasoning"];
 export const emptyUsage = () => ({ requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, observed: Object.fromEntries(tokenKeys.map(key => [key, 0])) });
 
@@ -26,6 +41,8 @@ export function addMessageUsage(total, message) {
   return true;
 }
 
+const isInt = (raw, max) => typeof raw === "string" && new RegExp("^\\d{1," + max + "}$").test(raw) && Number.isSafeInteger(Number(raw));
+
 export function quotaObservation(headers, { subscriptionOnly = false, source = "response-headers", observedAt = new Date().toISOString() } = {}) {
   const values = [];
   if (!headers || typeof headers !== "object") return null;
@@ -34,13 +51,28 @@ export function quotaObservation(headers, { subscriptionOnly = false, source = "
     if (typeof raw === "string" && /^\d+(\.\d+)?$/.test(raw) && Number(raw) <= 100) {
       values.push({ dimension: "subscription-used", window, unit: "percent", value: Number(raw) });
     }
+    const minutes = headers["x-codex-" + window + "-window-minutes"];
+    if (isInt(minutes, 6) && Number(minutes) > 0) {
+      values.push({ dimension: "subscription-window", window, unit: "minutes", value: Number(minutes) });
+    }
+    const resetsAt = headers["x-codex-" + window + "-reset-at"];
+    if (isInt(resetsAt, 12) && Number(resetsAt) > 0) {
+      values.push({ dimension: "subscription-resets-at", window, unit: "unix-seconds", value: Number(resetsAt) });
+    }
   }
   if (!subscriptionOnly) for (const dimension of ["requests", "tokens"]) {
     const raw = headers["x-ratelimit-remaining-" + dimension];
-    if (typeof raw === "string" && /^\d{1,16}$/.test(raw) && Number.isSafeInteger(Number(raw))) {
-      values.push({ dimension: "rate-limit-remaining", unit: dimension, value: Number(raw) });
-    }
+    if (isInt(raw, 16)) values.push({ dimension: "rate-limit-remaining", unit: dimension, value: Number(raw) });
   }
+  const reached = headers["x-codex-rate-limit-reached-type"];
+  if (typeof reached === "string" && reached) {
+    values.push({ dimension: "subscription-limit-reached", unit: "boolean", value: true, window: reached });
+  }
+  // Credits are only ever reported on the wire, never by the subscription endpoint.
+  const balance = headers["x-codex-credits-balance"];
+  if (isInt(balance, 16)) values.push({ dimension: "credits-remaining", unit: "credits", value: Number(balance) });
+  else if (headers["x-codex-credits-unlimited"] === "true") values.push({ dimension: "credits-unlimited", unit: "boolean", value: true });
+  else if (headers["x-codex-credits-has-credits"] === "false") values.push({ dimension: "credits-remaining", unit: "credits", value: 0 });
   return values.length ? { source, observedAt, values } : null;
 }
 
@@ -58,10 +90,21 @@ export function liveUsageObservation(reading, { observedAt = new Date().toISOStr
   return values.length ? { source: "live-subscription", observedAt, values } : null;
 }
 
-export function describeQuota(observation) {
-  return observation?.values.map(value => value.dimension === "subscription-used"
-    ? value.window + ": " + value.value + "% used"
-    : value.unit + " remaining: " + value.value) ?? [];
+export function describeQuota(observation, { now = Date.now() } = {}) {
+  return observation?.values.flatMap(value => {
+    switch (value.dimension) {
+      case "subscription-used": return [value.window + ": " + value.value + "% used"];
+      case "subscription-window": return [];
+      case "subscription-resets-at": {
+        const reset = resetLabel(value.value - now / 1000);
+        return reset ? [value.window + " " + reset] : [];
+      }
+      case "subscription-limit-reached": return ["limit reached: " + value.window];
+      case "credits-remaining": return ["credits left: " + value.value];
+      case "credits-unlimited": return ["credits unlimited"];
+      default: return [value.unit + " remaining: " + value.value];
+    }
+  }) ?? [];
 }
 
 export function sessionUsageSnapshot(ids, tokens, quotas) {

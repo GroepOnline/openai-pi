@@ -1,5 +1,7 @@
 import { providers } from "./pi-ai.js";
-import { emptyUsage, addMessageUsage, quotaObservation, liveUsageObservation, sessionUsageSnapshot } from "./usage.js";
+import { emptyUsage, addMessageUsage, quotaObservation, liveUsageObservation, sessionUsageSnapshot, describeQuota, windowSize, resetLabel } from "./usage.js";
+// The window and reset labels are also the extension's public helpers.
+export { windowSize, resetLabel };
 
 export function percentages(headers) {
   return ["primary", "secondary"].flatMap(window => {
@@ -23,21 +25,6 @@ export function identity(token) {
   } catch {
     return undefined;
   }
-}
-
-function windowSize(seconds) {
-  if (typeof seconds !== "number" || seconds <= 0) return undefined;
-  if (seconds % 86400 === 0) return seconds / 86400 + "d";
-  if (seconds % 3600 === 0) return seconds / 3600 + "h";
-  return Math.round(seconds / 60) + "m";
-}
-
-export function resetLabel(seconds) {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
-  const days = Math.floor(seconds / 86400), hours = Math.floor(seconds % 86400 / 3600), minutes = Math.floor(seconds % 3600 / 60);
-  if (days) return "resets in " + days + "d" + (hours ? " " + hours + "h" : "");
-  if (hours) return "resets in " + hours + "h" + (minutes ? " " + minutes + "m" : "");
-  return "resets in " + minutes + "m";
 }
 
 /** Live subscription windows for one signed-in Codex account. Network read, never a prompt. */
@@ -85,19 +72,6 @@ export function headerWindows(headers) {
     windows[name] = { percent: Number(raw), size: headerWindowSize(headers, name) };
   }
   return windows;
-}
-
-/** Credits and a reached limit, which only the response headers report. */
-export function headerCredits(headers) {
-  const parts = [];
-  const reached = headers["x-codex-rate-limit-reached-type"];
-  if (typeof reached === "string" && reached) parts.push("limit reached: " + reached);
-  const unlimited = headers["x-codex-credits-unlimited"] === "true";
-  const balance = headers["x-codex-credits-balance"];
-  if (unlimited) parts.push("credits unlimited");
-  else if (typeof balance === "string" && /^\d{1,16}$/.test(balance)) parts.push("credits left: " + balance);
-  else if (headers["x-codex-credits-has-credits"] === "false") parts.push("no credits");
-  return parts;
 }
 
 /** Compact form for a Pi footer status. Plain text: Wishcraft renders extension statuses verbatim. */
@@ -184,19 +158,11 @@ export function registerAccounts(pi, factories, accounts) {
             return fast ? { ...result, service_tier: "priority" } : result;
           },
           async onResponse(res, m) {
-            const usage = percentages(res.headers);
             const observation = quotaObservation(res.headers, { subscriptionOnly: codex.has(id) });
             if (observation) sessionQuotaObservations.set(id, observation);
             const observed = headerWindows(res.headers);
             if (Object.keys(observed).length) windows.set(id, observed);
-            const extra = headerCredits(res.headers);
-            if (extra.length) usage.push(...extra);
-            if (!codex.has(id)) {
-              for (const key of ["requests", "tokens"]) {
-                const remaining = res.headers["x-ratelimit-remaining-" + key];
-                if (typeof remaining === "string" && /^\d{1,16}$/.test(remaining)) usage.push(key + " remaining: " + remaining);
-              }
-            }
+            const usage = describeQuota(observation);
             if (usage.length) sessionQuotas.set(id, new Date().toISOString() + " — " + usage.join(", "));
             await opts.onResponse?.(res, m);
           }
