@@ -1,4 +1,7 @@
 import { zstdDecompressSync } from 'node:zlib';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import activate,{registerAccounts,liveQuota,identity,footerText,parseProviderNames,formatProviderName} from '../index.js';
@@ -120,8 +123,8 @@ test('live usage reads every signed-in Codex account, not only the selected mode
      modelRegistry:{getProviderAuthStatus:()=>({configured:true}),
        getApiKeyForProvider:async id=>id.startsWith('openai-codex')?tokenFor('info@example.test'):undefined}};
    await h.commands['codex-usage'].handler('live',ctx);
-   assert.match(ctx.message,/openai-codex-work: no tokens this session · .*primary: 7% used/);
-   assert.match(ctx.message,/openai-codex-personal: no tokens this session · .*primary: 7% used/);
+   assert.match(ctx.message,/openai-codex-work · info@example\.test \(team\): no tokens this session · .*primary: 7% used/);
+   assert.match(ctx.message,/openai-codex-personal · info@example\.test \(team\): no tokens this session · .*primary: 7% used/);
  }finally{globalThis.fetch=real;}
 });
 test('the footer status follows the selected account and stays plain text for Wishcraft',async()=>{
@@ -197,4 +200,59 @@ test('provider name format template and JSON map work cleanly',async()=>{
  const ctx={modelRegistry:{getProviderAuthStatus:()=>({configured:true}),getApiKeyForProvider:async()=>tokenFor('info@example.test','team')}};
  await h.events.session_start({},ctx);
  assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'work: info@example.test (team)');
+});
+
+test('custom provider names and format persist across restarts via configPath',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'openai-pi-cfg-'));
+ const configPath=join(dir,'openai-pi.json');
+ const model={id:'fixture',api:'openai-codex-responses',name:'Fixture'};
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{oauth:{name:'OpenAI Codex',login:()=>{/* empty */}}},getModels:()=>[model],getAllModels:()=>[model],stream:()=>{},streamSimple:()=>{}});
+ const h1=harness();
+ registerAccounts(h1.pi,[factory],'work',{configPath});
+ const ctx1={model:{...model,provider:'openai-codex'},ui:{notify:m=>{ctx1.message=m}},modelRegistry:{getProviderAuthStatus:()=>({configured:true}),getApiKeyForProvider:async()=>tokenFor('joep@example.test','plus')}};
+ await h1.events.session_start({},ctx1);
+ await h1.commands['codex-name'].handler('ChefGroep Main',ctx1);
+ await h1.commands['codex-name'].handler('format {email} [{plan}]',ctx1);
+ await h1.commands['codex-name'].handler('list',ctx1);
+ assert.match(ctx1.message,/openai-codex → ChefGroep Main \(custom\)/);
+ // New process / restart picks up persisted name and format
+ const h2=harness();
+ registerAccounts(h2.pi,[factory],'work',{configPath});
+ const ctx2={model:{...model,provider:'openai-codex'},ui:{notify:m=>{ctx2.message=m}},modelRegistry:{getProviderAuthStatus:()=>({configured:true}),getApiKeyForProvider:async id=>id==='openai-codex'?tokenFor('joep@example.test','plus'):tokenFor('work@example.test','team')}};
+ await h2.events.session_start({},ctx2);
+ assert.equal(h2.providers.filter(p=>p.id==='openai-codex').at(-1).name,'ChefGroep Main');
+ assert.equal(h2.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'work@example.test [team]');
+});
+
+test('/codex-accounts refreshes newly signed-in slots live, flags duplicates, and ranks headroom',async()=>{
+ const h=harness(),model={id:'fixture',api:'openai-codex-responses',name:'Fixture'};
+ const stream=(_m,_c,opts)=>({opts});
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{},getModels:()=>[model],getAllModels:()=>[model],stream,streamSimple:stream});
+ registerAccounts(h.pi,[factory],'work,studio');
+ let studioSignedIn=false;
+ const dupeToken='mock.'+claim({"https://api.openai.com/auth":{chatgpt_account_id:"acct-same",chatgpt_plan_type:"team"},"https://api.openai.com/profile":{email:"same@example.test"}})+'.mock';
+ const otherToken='mock.'+claim({"https://api.openai.com/auth":{chatgpt_account_id:"acct-other",chatgpt_plan_type:"plus"},"https://api.openai.com/profile":{email:"other@example.test"}})+'.mock';
+ const ctx={model:{...model,provider:'openai-codex'},ui:{notify:m=>{ctx.message=m},setStatus:()=>{/* empty */}},modelRegistry:{
+   getProviderAuthStatus:id=>({configured:id!=='openai-codex-studio'||studioSignedIn}),
+   getApiKeyForProvider:async id=>id==='openai-codex-studio'?(studioSignedIn?otherToken:undefined):dupeToken
+ }};
+ await h.events.session_start({},ctx);
+ assert.deepEqual(h.removed,['openai-codex-studio']);
+ // Sign in studio live and run /codex-accounts without restarting Pi
+ studioSignedIn=true;
+ const work=h.providers.filter(p=>p.id==='openai-codex-work').at(-1);
+ const studio=h.providers.filter(p=>p.id==='openai-codex-studio').at(-1);
+ await work.stream(model,{},{}).opts.onResponse({headers:{'x-codex-primary-used-percent':'85','x-codex-secondary-used-percent':'40'}});
+ await studio.stream(model,{},{}).opts.onResponse({headers:{'x-codex-primary-used-percent':'10','x-codex-secondary-used-percent':'20'}});
+ await h.commands['codex-accounts'].handler('',ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-studio').at(-1).name,'other@example.test');
+ assert.match(ctx.message,/Duplicate account login: openai-codex, openai-codex-work/);
+ assert.match(ctx.message,/Most headroom: other@example\.test \(openai-codex-studio, max 20% used\)/);
+});
+
+test('footerText surfaces LIMIT and reset time cleanly without ANSI or brackets',()=>{
+ const now=1797156540*1000;
+ assert.equal(footerText({primary:{percent:100,size:'5h',resetAt:1797160140},secondary:{percent:16,size:'7d'}},{now}),'5h 100% · 7d 16% · LIMIT resets in 1h');
+ assert.equal(footerText({limitReached:true},{now}),'LIMIT');
+ assert.doesNotMatch(footerText({primary:{percent:100,size:'5h',resetAt:1797160140}},{now}),/[\u001b[]/);
 });

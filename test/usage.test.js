@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyUsage, addUsage, quotaObservation, liveUsageObservation, describeQuota, windowSize, sessionUsageSnapshot } from "../usage.js";
+import { emptyUsage, addUsage, quotaObservation, liveUsageObservation, observationWindows, rankAccountsByHeadroom, describeQuota, windowSize, resetLabel, sessionUsageSnapshot } from "../usage.js";
 import { registerAccounts } from "../index.js";
 
 test("typed local quota values do not mix units, invent data, or retain other headers", () => {
@@ -133,4 +133,30 @@ test("delayed response from previous session does not leak footer windows into n
   events.message_end({ message: { provider: work.id } }, ctx);
   assert.equal(statuses.codex, undefined);
   await stale.opts.onResponse({});
+});
+
+test("quotaObservation accepts Fetch Headers instances and observationWindows derives footer state in one pass", () => {
+  const h = new Headers({
+    "X-Codex-Primary-Used-Percent": "45",
+    "X-Codex-Primary-Window-Minutes": "300",
+    "X-Codex-Rate-Limit-Reached-Type": "primary",
+  });
+  const obs = quotaObservation(h, { observedAt: "2026-12-20T00:00:00Z" });
+  assert.deepEqual(observationWindows(obs), {
+    primary: { percent: 45, size: "5h" },
+    limitReached: true,
+    limitReachedType: "primary",
+  });
+  assert.equal(resetLabel(30), "resets in <1m");
+});
+
+test("rankAccountsByHeadroom puts non-limited lowest-usage account first", () => {
+  const obs = new Map([
+    ["a", quotaObservation({ "x-codex-primary-used-percent": "100", "x-codex-secondary-used-percent": "10" })],
+    ["b", quotaObservation({ "x-codex-primary-used-percent": "20", "x-codex-secondary-used-percent": "60" })],
+    ["c", quotaObservation({ "x-codex-primary-used-percent": "30", "x-codex-secondary-used-percent": "25" })],
+  ]);
+  const ranked = rankAccountsByHeadroom(["a", "b", "c"], obs);
+  assert.deepEqual(ranked.map(r => r.id), ["c", "b", "a"]);
+  assert.equal(ranked[2].limited, true);
 });
