@@ -123,8 +123,8 @@ test('live usage reads every signed-in Codex account, not only the selected mode
      modelRegistry:{getProviderAuthStatus:()=>({configured:true}),
        getApiKeyForProvider:async id=>id.startsWith('openai-codex')?tokenFor('info@example.test'):undefined}};
    await h.commands['codex-usage'].handler('live',ctx);
-   assert.match(ctx.message,/openai-codex-work: no tokens this session · .*primary: 7% used/);
-   assert.match(ctx.message,/openai-codex-personal: no tokens this session · .*primary: 7% used/);
+   assert.match(ctx.message,/openai-codex-work · info@example\.test \(team\): no tokens this session · .*primary: 7% used/);
+   assert.match(ctx.message,/openai-codex-personal · info@example\.test \(team\): no tokens this session · .*primary: 7% used/);
  }finally{globalThis.fetch=real;}
 });
 test('the footer status follows the selected account and stays plain text for Wishcraft',async()=>{
