@@ -1,7 +1,7 @@
 import { zstdDecompressSync } from 'node:zlib';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import activate,{registerAccounts,liveQuota,identity,footerText} from '../index.js';
+import activate,{registerAccounts,liveQuota,identity,footerText,parseProviderNames,formatProviderName} from '../index.js';
 
 test('live quota stays on the account origin and rejects redirects',async()=>{
  const payload=Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"fixture"}})).toString("base64url");
@@ -105,7 +105,8 @@ test('session start hides slots without their own login and labels the signed-in
  const usage={ui:{notify:m=>{usage.message=m}},model:undefined};
  await h.events.session_start({},ctx);
  assert.deepEqual(h.removed,['openai-codex-studio']);
- assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'OpenAI Codex (work · info@example.test)');
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'info@example.test');
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex').at(-1).name,'info@example.test');
  await h.commands['codex-usage'].handler('',usage);
  assert.match(usage.message,/openai-codex-work · info@example\.test \(team\)/);
  assert.match(usage.message,/openai-codex-studio \(no login\)/);
@@ -154,4 +155,46 @@ test('auth failures propagate from the chosen slot; no other stream runs',()=>{
  registerAccounts(h.pi,[()=>({id:'openai-codex',auth:{},getModels:()=>[m],getAllModels:()=>[m],stream:bad,streamSimple:bad})],'work');
  const work=h.providers[1];assert.throws(()=>work.streamSimple(work.getModels()[1],{},{}),/not signed in/);assert.deepEqual(called,['openai-codex-work']);
 
+});
+
+test('provider name defaults to linked account email and supports env, template, and /codex-name overrides',async()=>{
+ const h=harness(),model={id:'fixture',api:'openai-codex-responses',name:'Fixture'};
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{oauth:{name:'OpenAI Codex',login:()=>{}}},getModels:()=>[model],getAllModels:()=>[model],stream:()=>{},streamSimple:()=>{}});
+ registerAccounts(h.pi,[factory],'work,personal',{
+   providerNames:'openai-codex-personal=Privé,info@example.test=ChefGroep Team',
+ });
+ assert.equal(h.providers.find(p=>p.id==='openai-codex-personal').name,'Privé');
+ assert.equal(h.providers.find(p=>p.id==='openai-codex-personal').auth.oauth.name,'Privé');
+ const ctx={
+   model:{...model,provider:'openai-codex'},
+   ui:{notify:m=>{ctx.message=m}},
+   modelRegistry:{
+     getProviderAuthStatus:()=>({configured:true}),
+     getApiKeyForProvider:async id=>id==='openai-codex'?tokenFor('joep@example.test','plus'):id==='openai-codex-work'?tokenFor('info@example.test','team'):tokenFor('priv@example.test','plus')
+   }
+ };
+ await h.events.session_start({},ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex').at(-1).name,'joep@example.test');
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex').at(-1).auth.oauth.name,'joep@example.test');
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'ChefGroep Team');
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-personal').at(-1).name,'Privé');
+ await h.commands['codex-name'].handler('Mijn Codex',ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex').at(-1).name,'Mijn Codex');
+ await h.commands['codex-name'].handler('work Klant A',ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'Klant A');
+ await h.commands['codex-name'].handler('reset',ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex').at(-1).name,'joep@example.test');
+ await h.commands['codex-name'].handler('work reset',ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'ChefGroep Team');
+});
+test('provider name format template and JSON map work cleanly',async()=>{
+ assert.deepEqual([...parseProviderNames('{"openai-codex":"Main","A@B.TEST":"Alpha"}').entries()],[['openai-codex','Main'],['a@b.test','Alpha']]);
+ assert.throws(()=>parseProviderNames('{bad-json'),/OPENAI_PI_PROVIDER_NAMES/);
+ assert.equal(formatProviderName('{email} ({plan})',{email:'a@b.test',plan:'team'}),'a@b.test (team)');
+ const h=harness(),model={id:'fixture',api:'openai-codex-responses',name:'Fixture'};
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{},getModels:()=>[model],getAllModels:()=>[model],stream:()=>{},streamSimple:()=>{}});
+ registerAccounts(h.pi,[factory],'work',{providerNameFormat:'{slot}: {email} ({plan})'});
+ const ctx={modelRegistry:{getProviderAuthStatus:()=>({configured:true}),getApiKeyForProvider:async()=>tokenFor('info@example.test','team')}};
+ await h.events.session_start({},ctx);
+ assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'work: info@example.test (team)');
 });
