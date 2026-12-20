@@ -232,7 +232,7 @@ test('/codex-accounts refreshes newly signed-in slots live, flags duplicates, an
  let studioSignedIn=false;
  const dupeToken='mock.'+claim({"https://api.openai.com/auth":{chatgpt_account_id:"acct-same",chatgpt_plan_type:"team"},"https://api.openai.com/profile":{email:"same@example.test"}})+'.mock';
  const otherToken='mock.'+claim({"https://api.openai.com/auth":{chatgpt_account_id:"acct-other",chatgpt_plan_type:"plus"},"https://api.openai.com/profile":{email:"other@example.test"}})+'.mock';
- const ctx={model:{...model,provider:'openai-codex'},ui:{notify:m=>{ctx.message=m},setStatus:()=>{}},modelRegistry:{
+ const ctx={model:{...model,provider:'openai-codex'},ui:{notify:m=>{ctx.message=m},setStatus:()=>{/* empty */}},modelRegistry:{
    getProviderAuthStatus:id=>({configured:id!=='openai-codex-studio'||studioSignedIn}),
    getApiKeyForProvider:async id=>id==='openai-codex-studio'?(studioSignedIn?otherToken:undefined):dupeToken
  }};
