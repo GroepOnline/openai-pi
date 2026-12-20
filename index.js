@@ -225,7 +225,7 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
         const original = aliases.get(model.id);
         const wire = original ? { ...model, id: original.id, name: original.name } : model;
         const fast = responses.has(wire.api) && (Boolean(original) || priority.has(id));
-        const sessionQuotas = quotas, sessionQuotaObservations = quotaObservations;
+        const sessionQuotas = quotas, sessionQuotaObservations = quotaObservations, sessionWindows = windows;
         return stream(wire, context, {
           ...opts, ...(fast && { serviceTier: "priority" }),
           async onPayload(payload, m) {
@@ -233,12 +233,15 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
             return fast ? { ...result, service_tier: "priority" } : result;
           },
           async onResponse(res, m) {
-            const observation = quotaObservation(res.headers, { subscriptionOnly: codex.has(id) });
-            if (observation) sessionQuotaObservations.set(id, observation);
-            const observed = headerWindows(res.headers);
-            if (Object.keys(observed).length) windows.set(id, observed);
-            const usage = describeQuota(observation);
-            if (usage.length) sessionQuotas.set(id, new Date().toISOString() + " — " + usage.join(", "));
+            const headers = res?.headers;
+            if (headers) {
+              const observation = quotaObservation(headers, { subscriptionOnly: codex.has(id) });
+              if (observation) sessionQuotaObservations.set(id, observation);
+              const observed = headerWindows(headers);
+              if (Object.keys(observed).length) sessionWindows.set(id, observed);
+              const usage = describeQuota(observation);
+              if (usage.length) sessionQuotas.set(id, new Date().toISOString() + " — " + usage.join(", "));
+            }
             await opts.onResponse?.(res, m);
           }
         });
@@ -302,17 +305,18 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
     }
   });
   const readLive = async (ctx, id) => {
+    const sessionQuotas = quotas, sessionQuotaObservations = quotaObservations, sessionWindows = windows;
     // getApiKeyForProvider resolves OAuth access (and refreshes) as well as API keys.
     const token = await ctx.modelRegistry.getApiKeyForProvider(id);
     if (!token) throw new Error("not signed in");
     const reading = await liveQuota(token);
     if (!reading.lines.length) throw new Error("no quota windows");
     const observedAt = new Date().toISOString();
-    quotas.set(id, observedAt + " — " + reading.lines.join(", "));
+    sessionQuotas.set(id, observedAt + " — " + reading.lines.join(", "));
     const observation = liveUsageObservation(reading, { observedAt });
-    if (observation) quotaObservations.set(id, observation);
-    if (Object.keys(reading.windows).length) windows.set(id, reading.windows);
-    publish();
+    if (observation) sessionQuotaObservations.set(id, observation);
+    if (Object.keys(reading.windows).length) sessionWindows.set(id, reading.windows);
+    if (sessionWindows === windows) publish();
     return reading;
   };
   pi.on("model_select", (_event, ctx) => {

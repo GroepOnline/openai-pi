@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyUsage, addUsage, quotaObservation, liveUsageObservation, sessionUsageSnapshot } from "../usage.js";
+import { emptyUsage, addUsage, quotaObservation, liveUsageObservation, describeQuota, windowSize, sessionUsageSnapshot } from "../usage.js";
 import { registerAccounts } from "../index.js";
 
 test("typed local quota values do not mix units, invent data, or retain other headers", () => {
@@ -110,4 +110,27 @@ test("JSON command uses copyable multiline JSON", async () => {
   await commands["codex-usage"].handler("json", ctx);
   assert.ok(raw.includes("\n  \"schemaVersion\""));
   assert.doesNotThrow(() => JSON.parse(raw));
+});
+
+test("windowSize rejects non-finite numbers and describeQuota handles limitReached without type", () => {
+  assert.equal(windowSize(NaN), undefined);
+  assert.equal(windowSize(Infinity), undefined);
+  const obs = liveUsageObservation({ windows: {}, limitReached: true });
+  assert.deepEqual(describeQuota(obs), ["limit reached"]);
+});
+
+test("delayed response from previous session does not leak footer windows into new session", async () => {
+  const events = {}, registered = [], statuses = {};
+  const pi = { on: (name, fn) => { events[name] = fn; }, registerCommand() {}, registerProvider: p => registered.push(p) };
+  const model = { id: "fixture", api: "openai-codex-responses", name: "Fixture" };
+  const stream = (m, _c, opts) => ({ m, opts });
+  registerAccounts(pi, [() => ({ id: "openai-codex", name: "OpenAI Codex", auth: {}, getModels: () => [model], getAllModels: () => [model], stream, streamSimple: stream })], "work");
+  const work = registered.find(p => p.id === "openai-codex-work");
+  const stale = work.stream(work.getModels()[0], {}, {});
+  const ctx = { model: { ...model, provider: work.id }, ui: { setStatus: (k, v) => { statuses[k] = v; } } };
+  await events.session_start({}, ctx);
+  await stale.opts.onResponse({ headers: { "x-codex-primary-used-percent": "99" } });
+  events.message_end({ message: { provider: work.id } }, ctx);
+  assert.equal(statuses.codex, undefined);
+  await stale.opts.onResponse({});
 });

@@ -1,6 +1,6 @@
 /** Local session observations, not a second telemetry exporter or billing ledger. */
 export function windowSize(seconds) {
-  if (typeof seconds !== "number" || seconds <= 0) return undefined;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
   if (seconds % 86400 === 0) return seconds / 86400 + "d";
   if (seconds % 3600 === 0) return seconds / 3600 + "h";
   return Math.round(seconds / 60) + "m";
@@ -102,7 +102,7 @@ export function describeQuota(observation, { now = Date.now() } = {}) {
         const reset = resetLabel(value.value - now / 1000);
         return reset ? [value.window + " " + reset] : [];
       }
-      case "subscription-limit-reached": return ["limit reached: " + value.window];
+      case "subscription-limit-reached": return [value.window ? "limit reached: " + value.window : "limit reached"];
       case "credits-remaining": return ["credits left: " + value.value];
       case "credits-unlimited": return ["credits unlimited"];
       default: return [value.unit + " remaining: " + value.value];
