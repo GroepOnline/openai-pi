@@ -99,12 +99,58 @@ function accountNames(value = "personal,work") {
   return [...new Set(names)];
 }
 
-export default async function activate(pi) {
-  return registerAccounts(pi, await providers(), process.env.OPENAI_PI_ACCOUNTS);
+/** Parse custom provider names from JSON or comma-separated key=value pairs. */
+export function parseProviderNames(raw) {
+  const map = new Map();
+  if (!raw) return map;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k).trim(), value = typeof v === "string" ? v.trim() : "";
+      if (!key || !value) continue;
+      map.set(key.includes("@") ? key.toLowerCase() : key, value);
+    }
+    return map;
+  }
+  if (typeof raw !== "string") return map;
+  const trimmed = raw.trim();
+  if (!trimmed) return map;
+  if (trimmed.startsWith("{")) {
+    try {
+      return parseProviderNames(JSON.parse(trimmed));
+    } catch {
+      throw new Error("OPENAI_PI_PROVIDER_NAMES: invalid JSON object.");
+    }
+  }
+  for (const part of trimmed.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim(), value = part.slice(eq + 1).trim();
+    if (!key || !value) continue;
+    map.set(key.includes("@") ? key.toLowerCase() : key, value);
+  }
+  return map;
 }
 
-export function registerAccounts(pi, factories, accounts) {
+/** Render a provider name template with {email}, {slot}, {base}, {id}, {plan}. */
+export function formatProviderName(template, fields) {
+  if (typeof template !== "string" || !template.trim()) return "";
+  return template
+    .replace(/\{(email|slot|base|id|plan)\}/g, (_, k) => fields?.[k] ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export default async function activate(pi) {
+  return registerAccounts(pi, await providers(), process.env.OPENAI_PI_ACCOUNTS, {
+    providerNames: process.env.OPENAI_PI_PROVIDER_NAMES,
+    providerNameFormat: process.env.OPENAI_PI_PROVIDER_NAME_FORMAT,
+  });
+}
+
+export function registerAccounts(pi, factories, accounts, options = {}) {
   const ids = new Set(), codex = new Set(), priority = new Set(), slots = new Map(), labels = new Map();
+  const identities = new Map(), runtimeNames = new Map(), configuredNames = parseProviderNames(options?.providerNames);
+  const nameFormat = typeof options?.providerNameFormat === "string" ? options.providerNameFormat.trim() : "";
   const hidden = new Set();
   let quotas = new Map(), quotaObservations = new Map(), tokens = new Map(), windows = new Map(), ui, active;
   const fresh = emptyUsage;
@@ -121,12 +167,35 @@ export function registerAccounts(pi, factories, accounts) {
       // A late read after the session closed must not surface as an error.
     }
   };
+  const resolveName = entry => {
+    const found = identities.get(entry.id);
+    const fallback = entry.slot ? entry.base + " (" + entry.slot + ")" : entry.base;
+    const fields = {
+      id: entry.id,
+      slot: entry.slot ?? "",
+      base: entry.base,
+      email: found?.email ?? "",
+      plan: found?.plan ?? "",
+    };
+    const override = runtimeNames.get(entry.id)
+      ?? configuredNames.get(entry.id)
+      ?? (found?.email ? configuredNames.get(found.email.toLowerCase()) : undefined)
+      ?? (entry.slot ? configuredNames.get(entry.slot) : undefined);
+    if (override) {
+      if (override.includes("{email}") && !found?.email) return fallback;
+      return formatProviderName(override, fields) || fallback;
+    }
+    if (found?.email) {
+      return (nameFormat ? formatProviderName(nameFormat, fields) : "") || found.email;
+    }
+    return fallback;
+  };
   const names = accountNames(accounts);
   for (const factory of factories) {
     const base = factory();
     for (const slot of [null, ...names]) {
       const id = slot ? base.id + "-" + slot : base.id;
-      const name = slot ? base.name + " (" + slot + ")" : base.name;
+      const name = resolveName({ id, slot, base: base.name });
       ids.add(id);
       tokens.set(id, fresh());
       if (base.id === "openai-codex") codex.add(id);
@@ -144,11 +213,13 @@ export function registerAccounts(pi, factories, accounts) {
       const all = [...models, ...base.getAllModels().filter(m => m.type && m.type !== "chat").map(m => ({ ...m, provider: id }))];
       const auth = { ...base.auth };
       if (slot && base.id === "openai") delete auth.oauth;
-      else if (slot && auth.oauth) auth.oauth = { ...auth.oauth, name };
+      else if (auth.oauth) auth.oauth = { ...auth.oauth, name };
       if (slot && auth.apiKey) {
         const original = auth.apiKey;
         // A named slot must not silently use the native OPENAI_API_KEY.
         auth.apiKey = { ...original, name, resolve: args => args.credential?.key ? original.resolve(args) : undefined };
+      } else if (auth.apiKey && name !== base.name) {
+        auth.apiKey = { ...auth.apiKey, name };
       }
       const wrap = stream => (model, context, opts = {}) => {
         const original = aliases.get(model.id);
@@ -179,8 +250,11 @@ export function registerAccounts(pi, factories, accounts) {
     }
   }
   const rename = (entry, name) => {
-    if (entry.spec.name === name) return;
-    entry.spec.name = name;
+    const next = typeof name === "string" ? name.trim() : "";
+    if (!next || entry.spec.name === next) return;
+    entry.spec.name = next;
+    if (entry.spec.auth?.oauth) entry.spec.auth.oauth = { ...entry.spec.auth.oauth, name: next };
+    if (entry.spec.auth?.apiKey) entry.spec.auth.apiKey = { ...entry.spec.auth.apiKey, name: next };
     // Registering the same id again replaces the provider, so no teardown is needed.
     pi.registerProvider(entry.spec);
   };
@@ -211,10 +285,15 @@ export function registerAccounts(pi, factories, accounts) {
         token = undefined;
       }
       const found = identity(token);
-      if (!found?.email) continue;
-      labels.set(entry.id, [found.email, found.plan && "(" + found.plan + ")"].filter(Boolean).join(" "));
-      if (entry.slot) rename(entry, entry.base + " (" + entry.slot + " · " + found.email + ")");
-      if (codex.has(entry.id) && !hidden.has(entry.id)) signedIn.push(entry.id);
+      if (found?.email) {
+        identities.set(entry.id, found);
+        labels.set(entry.id, [found.email, found.plan && "(" + found.plan + ")"].filter(Boolean).join(" "));
+        if (codex.has(entry.id) && !hidden.has(entry.id)) signedIn.push(entry.id);
+      } else {
+        identities.delete(entry.id);
+        labels.delete(entry.id);
+      }
+      rename(entry, resolveName(entry));
     }
     // One read at startup (never a poll loop): the footer has a real quota
     // before the first request, and a failed read stays invisible.
@@ -287,6 +366,39 @@ export function registerAccounts(pi, factories, accounts) {
         return ctx.ui.notify("Select an OpenAI Responses model, then /codex-fast on or off.", "warning");
       if (args.trim() === "on") priority.add(m.provider); else priority.delete(m.provider);
       ctx.ui.notify(m.provider + ": " + (priority.has(m.provider) ? "priority requested" : "manual priority off; choose a model without -fast for standard service"), "info");
+    }
+  });
+  pi.registerCommand("codex-name", { description: "Customize a provider display name (or reset to linked email)",
+    handler: async (args, ctx) => {
+      const raw = (args ?? "").trim();
+      if (!raw) return ctx.ui.notify("Use /codex-name <name>, /codex-name <provider|slot> <name>, or /codex-name reset.", "warning");
+      const parts = raw.split(/\s+/);
+      let targets = [];
+      let value = raw;
+      if (parts.length >= 2) {
+        const first = parts[0];
+        if (slots.has(first)) {
+          targets = [slots.get(first)];
+          value = raw.slice(first.length).trim();
+        } else if (names.includes(first)) {
+          targets = [...slots.values()].filter(e => e.slot === first && !hidden.has(e.id));
+          value = raw.slice(first.length).trim();
+        }
+      }
+      if (!targets.length) {
+        const current = ctx?.model?.provider && slots.get(ctx.model.provider);
+        if (!current) return ctx.ui.notify("Select an OpenAI provider first, or pass a provider/slot name.", "warning");
+        targets = [current];
+      }
+      const updated = [];
+      for (const entry of targets) {
+        if (value.toLowerCase() === "reset") runtimeNames.delete(entry.id);
+        else runtimeNames.set(entry.id, value);
+        const next = resolveName(entry);
+        rename(entry, next);
+        updated.push(entry.id + " -> " + entry.spec.name);
+      }
+      ctx.ui.notify(updated.join("\n"), "info");
     }
   });
 }
