@@ -206,7 +206,7 @@ test('custom provider names and format persist across restarts via configPath',a
  const dir=mkdtempSync(join(tmpdir(),'openai-pi-cfg-'));
  const configPath=join(dir,'openai-pi.json');
  const model={id:'fixture',api:'openai-codex-responses',name:'Fixture'};
- const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{oauth:{name:'OpenAI Codex',login:()=>{}}},getModels:()=>[model],getAllModels:()=>[model],stream:()=>{},streamSimple:()=>{}});
+ const factory=()=>({id:'openai-codex',name:'OpenAI Codex',auth:{oauth:{name:'OpenAI Codex',login:()=>{/* empty */}}},getModels:()=>[model],getAllModels:()=>[model],stream:()=>{},streamSimple:()=>{}});
  const h1=harness();
  registerAccounts(h1.pi,[factory],'work',{configPath});
  const ctx1={model:{...model,provider:'openai-codex'},ui:{notify:m=>{ctx1.message=m}},modelRegistry:{getProviderAuthStatus:()=>({configured:true}),getApiKeyForProvider:async()=>tokenFor('joep@example.test','plus')}};
