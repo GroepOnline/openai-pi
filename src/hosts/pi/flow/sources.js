@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { readdir, stat, readFile } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -22,9 +22,14 @@ async function* directory(path, databases, children) {
     else if (entry.isFile() && snapshot.test(entry.name)) databases.push(file);
     else if (entry.isFile() && basename(path) === "subagents" && /^[a-f0-9-]{36}\.json$/i.test(entry.name)) {
       try {
-        if ((await stat(file)).size > 65536) continue;
-        const info = JSON.parse(await readFile(file,"utf8"));
-        if (info?.subagentDescriptor && info.conversationId === entry.name.slice(0,-5)) children.add(info.conversationId);
+        const handle = await open(file, "r");
+        try {
+          if ((await handle.stat()).size > 65536) continue;
+          const info = JSON.parse(await handle.readFile("utf8"));
+          if (info?.subagentDescriptor && info.conversationId === entry.name.slice(0,-5)) children.add(info.conversationId);
+        } finally {
+          await handle.close();
+        }
       } catch { /* Optional subagent labels may be incomplete. */ }
     } else if (entry.isFile() && /\.jsonl$/i.test(entry.name)) yield { input: createReadStream(file) };
   }
