@@ -30,6 +30,13 @@ export function redactText(text) {
 // Protocol signatures and binary attachments are opaque. Preserve object
 // identity for untouched branches, including provider-specific non-JSON data.
 const opaque = new Set(["thoughtSignature","thinkingSignature","textSignature","encrypted_content","native","providerMetadata"]);
+function isSignedThinking(v) {
+  return !Array.isArray(v) && v.type === "thinking" && Boolean(
+    (typeof v.thinkingSignature === "string" && v.thinkingSignature) ||
+    (typeof v.signature === "string" && v.signature) ||
+    (typeof v.thoughtSignature === "string" && v.thoughtSignature)
+  );
+}
 export function redact(value) {
   const visiting = new WeakSet();
   function walk(v, name, depth) {
@@ -45,6 +52,7 @@ export function redact(value) {
       return redactText(v);
     }
     if (!v || typeof v !== "object" || ArrayBuffer.isView(v)) return v;
+    if (isSignedThinking(v)) return v;
     if (visiting.has(v) || depth > 80) return mask;
     visiting.add(v);
     let copy;

@@ -73,6 +73,43 @@ test("secret masking covers text and structured values while keeping references 
   assert.equal(clean.thoughtSignature, "opaque-signature");
 });
 
+test("secret masking preserves signed thinking blocks for replay while redacting unsigned thinking and text", () => {
+  const signedPi = {
+    type: "thinking",
+    thinking: "password=supersecretvalue123",
+    thinkingSignature: "sig-pi-opaque-123",
+  };
+  const signedAnthropic = {
+    type: "thinking",
+    thinking: "api_key=sk-1234567890abcdefghijklmnop",
+    signature: "sig-anthropic-opaque-456",
+  };
+  const unsigned = {
+    type: "thinking",
+    thinking: "password=supersecretvalue123",
+    thinkingSignature: "",
+  };
+  const message = {
+    role: "assistant",
+    content: [
+      signedPi,
+      signedAnthropic,
+      unsigned,
+      { type: "text", text: "token=supersecretvalue123" },
+    ],
+  };
+  const clean = redact(message);
+  assert.strictEqual(clean.content[0], signedPi);
+  assert.equal(clean.content[0].thinking, "password=supersecretvalue123");
+  assert.equal(clean.content[0].thinkingSignature, "sig-pi-opaque-123");
+  assert.strictEqual(clean.content[1], signedAnthropic);
+  assert.equal(clean.content[1].signature, "sig-anthropic-opaque-456");
+  assert.doesNotMatch(clean.content[2].thinking, /supersecretvalue123/);
+  assert.match(clean.content[2].thinking, /\[REDACTED\]/);
+  assert.doesNotMatch(clean.content[3].text, /supersecretvalue123/);
+  assert.match(clean.content[3].text, /\[REDACTED\]/);
+});
+
 test("OpenCode optimizer compacts codemode results, masks secrets and recalls originals", () => {
   const optimizer = createOptimizer({
     contextWindow: 128000,
