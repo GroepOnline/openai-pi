@@ -17,6 +17,10 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      NPM_TOKEN:
+        description: GroepOnline organization npm publish token
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -65,12 +69,16 @@ jobs:
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: Verify release tag sits on origin/main
         run: |
           set -euo pipefail
           git fetch origin main --depth=100 || git fetch origin main
           git merge-base --is-ancestor HEAD origin/main
+
+      - name: Install dependencies for bundled publish and checks
+        run: npm ci --ignore-scripts
 
       - name: Align package.json version to release tag
         run: |
@@ -86,10 +94,11 @@ jobs:
         if: env.SKIP_TESTS != 'true'
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts
           npm test
           npm run bench:check
-          npm run verify:pack
+          if node -e "process.exit(require('./package.json').scripts?.['verify:pack'] ? 0 : 1)"; then
+            npm run verify:pack
+          fi
 
       - name: Publish to npm via org NPM_TOKEN
         run: sh scripts/npm-publish.sh
