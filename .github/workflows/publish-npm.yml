@@ -1,0 +1,109 @@
+name: Publish to npm
+
+# Publishes @groeponline/openai-pi to npm using the GroepOnline org NPM_TOKEN secret.
+# Triggers automatically whenever a GitHub Release is published, when called by
+# release.yml right after an automated push-to-main release, or via manual dispatch.
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z) to publish
+        required: true
+        type: string
+      skip_tests:
+        description: Skip test/bench verification when the caller already verified the exact commit
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vX.Y.Z tag to publish to npm
+        required: true
+        type: string
+
+concurrency:
+  group: npm-publish-openai-pi-${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-npm:
+    name: Publish release to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      SKIP_TESTS: ${{ inputs.skip_tests == true && 'true' || 'false' }}
+    steps:
+      - name: Validate release tag format
+        id: meta
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Release tag '${TAG}' is not a valid vX.Y.Z semver tag." >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Verify release tag sits on origin/main
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=100 || git fetch origin main
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: Align package.json version to release tag
+        run: |
+          set -euo pipefail
+          EXPECTED="${{ steps.meta.outputs.version }}"
+          CURRENT="$(node -p "require('./package.json').version")"
+          if [ "$CURRENT" != "$EXPECTED" ]; then
+            echo "Aligning workspace package.json version ${CURRENT} -> ${EXPECTED} for tag ${{ steps.meta.outputs.tag }}"
+            npm version "$EXPECTED" --no-git-tag-version --allow-same-version
+          fi
+
+      - name: Run tests, benchmark check and package manifest verification
+        if: env.SKIP_TESTS != 'true'
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm test
+          npm run bench:check
+          npm run verify:pack
+
+      - name: Publish to npm via org NPM_TOKEN
+        run: sh scripts/npm-publish.sh
+
+      - name: Write publish summary
+        run: |
+          PACKAGE="$(node -p "require('./package.json').name")"
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          {
+            echo "### npm Publish Complete"
+            echo ""
+            echo "- **Package:** \`${PACKAGE}@${VERSION}\`"
+            echo "- **GitHub Release:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+            echo "- **npm:** https://www.npmjs.com/package/${PACKAGE}/v/${VERSION}"
+            echo "- **pi.dev:** https://pi.dev/packages/${PACKAGE}"
+          } >> "$GITHUB_STEP_SUMMARY"

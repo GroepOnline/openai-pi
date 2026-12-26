@@ -1,6 +1,6 @@
 {
   "name": "@groeponline/openai-pi",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Provider performance, context optimization, native account selection and Codex quota for Pi.",
   "type": "module",
   "files": [
@@ -39,7 +39,9 @@
   "scripts": {
     "test": "node --test",
     "bench": "node bench/quota.js",
-    "bench:check": "node bench/quota.js --check"
+    "bench:check": "node bench/quota.js --check",
+    "verify:pack": "node scripts/verify-pack.mjs",
+    "release:resolve": "node scripts/resolve-release-version.mjs"
   },
   "publishConfig": {
     "access": "public"
@@ -49,5 +51,15 @@
   ],
   "dependencies": {
     "yauzl": "3.4.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./index.js": "./index.js",
+    "./usage": "./usage.js",
+    "./usage.js": "./usage.js",
+    "./pi-ai": "./pi-ai.js",
+    "./pi-ai.js": "./pi-ai.js",
+    "./opencode": "./src/hosts/opencode/index.js",
+    "./package.json": "./package.json"
   }
 }
