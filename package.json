@@ -1,12 +1,17 @@
 {
   "name": "@groeponline/openai-pi",
-  "version": "0.5.0",
-  "description": "Named OpenAI and Codex accounts, per-account usage and opt-in priority models for Pi.",
+  "version": "0.7.0",
+  "description": "Provider performance, context optimization, native account selection and Codex quota for Pi.",
   "type": "module",
   "files": [
     "index.js",
     "pi-ai.js",
     "usage.js",
+    "src/",
+    "docs/architecture.md",
+    "docs/loop.md",
+    "docs/flow.md",
+    "docs/storage.md",
     "README.md"
   ],
   "pi": {
@@ -38,5 +43,11 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "bundleDependencies": [
+    "yauzl"
+  ],
+  "dependencies": {
+    "yauzl": "3.4.0"
   }
 }
