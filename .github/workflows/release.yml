@@ -42,6 +42,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
+          package-manager-cache: false
       - run: npm ci --ignore-scripts && npm test
       - run: npm run bench:check
       - run: npm run verify:pack
@@ -68,6 +69,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Resolve release tag and version
         id: resolve
@@ -80,8 +82,6 @@ jobs:
               echo "tag ${TAG} is not vX.Y.Z" >&2
               exit 1
             fi
-            EXPECTED="v$(node -p "require('./package.json').version")"
-            test "$TAG" = "$EXPECTED"
             git fetch origin main --depth=100 || git fetch origin main
             git merge-base --is-ancestor HEAD origin/main
             echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -92,8 +92,10 @@ jobs:
             node scripts/resolve-release-version.mjs --github-output
           fi
 
-      - name: Align workspace package.json when auto-bumped
-        if: steps.resolve.outputs.auto_bumped == 'true'
+      - name: Install dependencies for bundled tarball
+        run: npm ci --ignore-scripts
+
+      - name: Align workspace package.json to resolved release version
         run: |
           set -euo pipefail
           npm version "${{ steps.resolve.outputs.version }}" --no-git-tag-version --allow-same-version
@@ -188,7 +190,8 @@ jobs:
     with:
       tag: ${{ needs.release.outputs.tag }}
       skip_tests: true
-    secrets: inherit
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   linear-release:
     name: Sync Linear release
@@ -260,14 +263,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Verify tag matches package.json and sits on origin/main
+          package-manager-cache: false
+      - name: Verify tag sits on origin/main and align workspace version
         run: |
           set -euo pipefail
           TAG="${{ steps.rel.outputs.tag }}"
-          EXPECTED="v$(node -p "require('./package.json').version")"
-          test "$TAG" = "$EXPECTED"
           git fetch origin main
           git merge-base --is-ancestor HEAD origin/main
+          npm ci --ignore-scripts
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
       - name: Pack immutable npm artifact
         run: |
           set -euo pipefail
