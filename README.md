@@ -163,3 +163,8 @@ Implementation modules import each other directly under `src/`:
 See [architecture and measurement rules](docs/architecture.md) before adding a host or provider.
 
 Run `npm test` for behavior and `npm run bench:check` for the quota performance checks.
+
+## Automated releases & npm publishing
+
+- **Push to `main`:** `.github/workflows/release.yml` runs the Node 22.19.0 / 24 test matrix, benchmark check (`npm run bench:check`) and package manifest check (`npm run verify:pack`). On success, it resolves the release tag via `scripts/resolve-release-version.mjs` (using `package.json` when untagged, or auto-bumping the next patch above the highest `v*` tag), pushes the tag on the exact `main` commit, packs `.tgz` + `SHA256SUMS`, verifies uploaded asset digests with `scripts/verify-release-assets.mjs`, publishes the GitHub Release, and invokes `.github/workflows/publish-npm.yml`.
+- **GitHub Release to npm:** `.github/workflows/publish-npm.yml` triggers on both `release: [published]` and `workflow_call` from `release.yml`. It authenticates to `https://registry.npmjs.org` via the GroepOnline organization secret `NPM_TOKEN` (`NODE_AUTH_TOKEN`) and runs `scripts/npm-publish.sh` idempotently.
