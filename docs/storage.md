@@ -1,8 +1,16 @@
 # Local history and optional Langfuse
 
 Pi uses `~/.pi/agent/openai-pi/history.sqlite` by default. Set `OPENAI_PI_DB` to
-another database path or `off` before starting Pi for memory-only use. The database
-is shared across projects of the same OS user. Set a separate path for isolated work.
+another database path or `off` before starting Pi for memory-only use.
+For a persistent Pi opt-out across terminals and graphical launchers, create an empty
+`~/.pi/agent/openai-pi/history.off` file before starting a session. Its presence
+takes priority even over a configured database path. Pi checks the marker at session
+start and stays in memory if it cannot check the path. Removing the marker restores
+the environment/default choice on the next session. Nothing deletes an existing
+database. This marker only controls this extension's Pi history, not Pi session files,
+OpenCode or separate exporters.
+
+The database is shared across projects of the same OS user. Set a separate path for isolated work.
 The database is permission-restricted, not encrypted. SQLite may create WAL and SHM files.
 
 Schema v4 stores observation time, provider ID, model ID, kind and a JSON payload:
