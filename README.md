@@ -8,7 +8,9 @@ recover omitted text on demand and learn result limits from the persisted local 
 
 Install this checkout with `pi install /path/to/this/checkout` after `npm ci --ignore-scripts`.
 Run `/reload`, then `/provider-usage`. Model selection, credentials and billing stay with Pi.
-Local history is enabled by default. The learned baseline is compiled once and reused
+Local history is enabled by default. Set `OPENAI_PI_DB=off` or create an empty
+`~/.pi/agent/openai-pi/history.off` before launching Pi to use memory only
+([storage options](docs/storage.md)). The learned baseline is compiled once and reused
 by later sessions. `/flow default auto` enables context changes for new sessions;
 automatic account selection and Langfuse export remain separate opt-ins.
 

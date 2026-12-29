@@ -1,14 +1,29 @@
 import { importPiSessions } from "../flow/import.js";
 import { langfuseRoute } from "../langfuse-mcp.js";
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openHistory } from "../../../storage/history.js";
 import { destination, exportFields, sendComparison } from "../../../storage/langfuse.js";
 import { insights } from "../../../core/insights.js";
 
+// A user-level opt-out must also work in launchers that do not inherit shell variables.
+export function piHistoryPath(home, configured) {
+  if (configured === "off") return "off";
+  const dir = join(home, ".pi/agent/openai-pi");
+  try {
+    lstatSync(join(dir, "history.off"));
+    return "off";
+  } catch (error) {
+    // Only a missing marker is permission to use the normal path.
+    if (error.code !== "ENOENT") return "off";
+  }
+  return configured || join(dir, "history.sqlite");
+}
+
 export function registerData(pi) {
   const env = process.env;
-  const path = env.OPENAI_PI_DB || join(homedir(), ".pi/agent/openai-pi/history.sqlite");
+  let path;
   let db, error, cloud, last, generation = 0;
   function disconnect() {
     cloud?.controller.abort();
@@ -22,6 +37,7 @@ export function registerData(pi) {
   }
   async function start(ctx) {
     close();
+    path = piHistoryPath(homedir(), env.OPENAI_PI_DB);
     if (!ctx?.sessionManager || path === "off") return;
     const version = generation;
     try {
