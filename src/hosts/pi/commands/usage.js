@@ -1,6 +1,14 @@
 import { sessionUsageSnapshot } from "../../../core/tokens.js";
 import { quotaCard } from "../../../providers/openai/quota-card.js";
 
+function isConfigured(registry, id) {
+  try {
+    return registry?.getProviderAuthStatus?.(id)?.configured === true;
+  } catch {
+    return false;
+  }
+}
+
 export function registerUsageCommand(pi, { slots, identities, ids, codex, hidden, readLive, getSession }) {
   const metadataMap = () => new Map([...slots.values()].map(entry => {
     const found = identities.get(entry.id);
@@ -43,7 +51,8 @@ export function registerUsageCommand(pi, { slots, identities, ids, codex, hidden
         }
       }
       const selected = mode === "all" ? [...ids].filter(account =>
-        !hidden.has(account) && (identities.has(account) || quotaObservations.has(account) || tokens.get(account)?.requests)
+        !hidden.has(account) && (identities.has(account) || quotaObservations.has(account) ||
+          tokens.get(account)?.requests || isConfigured(ctx.modelRegistry, account))
       ) : [id];
       const cards = selected.map(snapshot).filter(Boolean);
       const lines = cards.map(card => [card.title, ...card.lines].join("\n"));
