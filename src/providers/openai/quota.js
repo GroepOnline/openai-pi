@@ -49,7 +49,14 @@ export function liveUsageObservation(reading, { observedAt = new Date().toISOStr
   for (const window of ["primary", "secondary"]) {
     const percent = reading?.windows?.[window]?.percent;
     if (typeof percent === "number" && percent >= 0 && percent <= 100) {
+      const data = reading.windows[window];
       values.push({ dimension: "subscription-used", window, unit: "percent", value: percent });
+      if (Number.isFinite(data.durationSeconds) && data.durationSeconds > 0) {
+        values.push({ dimension: "subscription-window", window, unit: "minutes", value: data.durationSeconds / 60 });
+      }
+      if (Number.isSafeInteger(data.resetAt) && data.resetAt > 0) {
+        values.push({ dimension: "subscription-resets-at", window, unit: "unix-seconds", value: data.resetAt });
+      }
     }
   }
   if (reading?.limitReached) {

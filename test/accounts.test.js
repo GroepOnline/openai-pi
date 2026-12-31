@@ -17,8 +17,11 @@ test('live quota stays on the account origin and rejects redirects',async()=>{
  await assert.rejects(liveQuota("invalid",()=>assert.fail("no request for malformed credentials")));
 });
 function harness() {
-  const providers=[], removed=[], commands={},events={};
-  return {providers,removed,commands,events,pi:{registerProvider:p=>providers.push(p),unregisterProvider:id=>removed.push(id),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
+  const providers=[], removed=[], commands={},events={},bus=new Map();
+  return {providers,removed,commands,events,pi:{events:{
+    on:(key,handler)=>{bus.set(key,handler);return ()=>bus.delete(key)},
+    emit:(key,data)=>bus.get(key)?.(data)
+  },registerProvider:p=>providers.push(p),unregisterProvider:id=>removed.push(id),registerCommand:(n,c)=>{commands[n]=c},on:(n,c)=>{events[n]=c}}};
 }
 const claim=fields=>Buffer.from(JSON.stringify(fields)).toString("base64url");
 const tokenFor=(email,plan='team')=>'mock.'+claim({"https://api.openai.com/auth":{chatgpt_account_id:"fixture",chatgpt_plan_type:plan},"https://api.openai.com/profile":{email}})+'.mock';
@@ -55,15 +58,15 @@ test('both stream paths map aliases, preserve normal calls and report isolated o
  const normal=red.stream(ctx.model,{},{});assert.equal(normal.opts.serviceTier,'priority');
  assert.equal(blue.stream(model,{},{}).opts.serviceTier,undefined);assert.equal(native.stream(model,{},{}).opts.serviceTier,undefined);
  await normal.opts.onResponse({headers:{'x-ratelimit-remaining-requests':'42','x-codex-secondary-used-percent':'29','private':'never-log'}});
- await h.commands['codex-usage'].handler('',ctx);assert.match(ctx.message,/openai-red: .*secondary: 29% used, requests remaining: 42/);assert.doesNotMatch(ctx.message,/never-log/);
+ await h.commands['codex-usage'].handler('',ctx);assert.match(ctx.message,/OpenAI API · red[\s\S]*API requests left: 42[\s\S]*OpenAI response headers/);assert.doesNotMatch(ctx.message,/never-log/);
  h.events.session_start();await normal.opts.onResponse({headers:{'x-codex-primary-used-percent':'55'}});
  await h.commands['codex-usage'].handler('',ctx);assert.doesNotMatch(ctx.message,/% used/);
  for(const [i,u] of [{input:1000,cacheRead:0,cacheWrite:0,output:50,reasoning:0},{input:200,cacheRead:800,cacheWrite:0,output:50,reasoning:20}].entries())
    h.events.message_end({message:{provider:red.id,usage:u}});
  h.events.message_end({message:{provider:'other',usage:{input:9999,cacheRead:0,output:0}}});
  await h.commands['codex-usage'].handler('',ctx);
- assert.match(ctx.message,/openai-red: 40% of prompt cached · 2\.0k prompt · 100 output \(20 reasoning\) · 2 requests/);
- assert.match(ctx.message,/openai-blue: no tokens this session/);
+ assert.match(ctx.message,/2 requests · 2,000 input · 100 output \(20 reasoning\) · 40% cached/);
+ assert.doesNotMatch(ctx.message,/blue|no tokens|no login/);
  assert.equal(calls,7);
 });
 test('real Pi transports send the original model and priority on named API and subscription slots',async()=>{
@@ -110,21 +113,27 @@ test('session start hides slots without their own login and labels the signed-in
  assert.deepEqual(h.removed,['openai-codex-studio']);
  assert.equal(h.providers.filter(p=>p.id==='openai-codex-work').at(-1).name,'info@example.test');
  assert.equal(h.providers.filter(p=>p.id==='openai-codex').at(-1).name,'info@example.test');
- await h.commands['codex-usage'].handler('',usage);
- assert.match(usage.message,/openai-codex-work · info@example\.test \(team\)/);
- assert.match(usage.message,/openai-codex-studio \(no login\)/);
+ await h.commands['codex-usage'].handler('all',usage);
+ assert.match(usage.message,/OpenAI Codex · work · team/);
+ assert.doesNotMatch(usage.message,/studio|info@example/);
 });
-test('live usage reads every signed-in Codex account, not only the selected model',async()=>{
+test('live usage reads only the selected Codex account and gives provenance',async()=>{
  const h=harness();await activate(h.pi);
  const real=globalThis.fetch;
  globalThis.fetch=async()=>({ok:true,status:200,json:async()=>({rate_limit:{primary_window:{used_percent:7}}})});
  try{
-   const ctx={model:{provider:'openai',api:'openai-responses'},ui:{notify:m=>{ctx.message=m}},
+   const lookups=[];
+   const ctx={model:{provider:'openai-codex-work',api:'openai-codex-responses'},ui:{notify:m=>{ctx.message=m}},
      modelRegistry:{getProviderAuthStatus:()=>({configured:true}),
-       getApiKeyForProvider:async id=>id.startsWith('openai-codex')?tokenFor('info@example.test'):undefined}};
+       getApiKeyForProvider:async id=>{lookups.push(id);return tokenFor('info@example.test')}}};
+   await Promise.all([h.commands['codex-usage'].handler('live',ctx),h.commands['codex-usage'].handler('live',ctx)]);
+   assert.deepEqual(lookups,['openai-codex-work']);
+   assert.match(ctx.message,/OpenAI Codex · work · team[\s\S]*93% left[\s\S]*Source: OpenAI subscription/);
+   assert.doesNotMatch(ctx.message,/personal|info@example/);
+   ctx.model.provider='openai';
    await h.commands['codex-usage'].handler('live',ctx);
-   assert.match(ctx.message,/openai-codex-work · info@example\.test \(team\): no tokens this session · .*primary: 7% used/);
-   assert.match(ctx.message,/openai-codex-personal · info@example\.test \(team\): no tokens this session · .*primary: 7% used/);
+   assert.equal(lookups.length,1);
+   assert.match(ctx.message,/API limits come from response headers/);
  }finally{globalThis.fetch=real;}
 });
 test('the footer status follows the selected account and stays plain text for Wishcraft',async()=>{
@@ -141,12 +150,19 @@ test('the footer status follows the selected account and stays plain text for Wi
  try{
    await h.events.session_start({},ctx);
    await h.commands['codex-usage'].handler('live',ctx);
-   assert.equal(statuses.codex,'work 5h 0% · 7d 16%');
+   assert.equal(statuses.codex,'Codex work · 5h 100% left · 7d 84% left');
+   let card;
+   const off=h.pi.events.on("pi-control:provider-card",data=>{card=data});
+   h.pi.events.emit("pi-control:provider-card:request");
+   assert.equal(card.provider,"openai-codex-work");
+   assert.match(card.lines.join("\n"),/5h .*100% left[\s\S]*OpenAI subscription/);
+   assert.doesNotMatch(JSON.stringify(card),/info@example/);
+   off();
    const work=h.providers.filter(p=>p.id==='openai-codex-work').at(-1);
    const call=work.stream(ctx.model,{},{});
    await call.opts.onResponse({headers:{'x-codex-primary-used-percent':'5','x-codex-secondary-used-percent':'31'}});
    h.events.message_end({message:{provider:'openai-codex-work'}},ctx);
-   assert.equal(statuses.codex,'work 5h 5% · 7d 31%');
+   assert.equal(statuses.codex,'Codex work · Short 95% left · Long 69% left');
    h.events.model_select({}, {...ctx, model:{provider:'openai',api:'openai-responses'}});
    assert.equal(statuses.codex,undefined);
    assert.doesNotMatch(String(statuses.codex),/[\u001b[]/);

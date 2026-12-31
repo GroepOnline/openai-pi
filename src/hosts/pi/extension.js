@@ -8,7 +8,7 @@ import { createProvider } from "../../providers/openai/slot.js";
 import { emptyUsage, addMessageUsage } from "../../core/tokens.js";
 import { rankAccountsByHeadroom, liveUsageObservation } from "../../providers/openai/quota.js";
 import { liveQuota } from "../../providers/openai/live.js";
-import { footerText } from "../../providers/openai/footer.js";
+import { quotaFooter } from "../../providers/openai/quota-card.js";
 import { registerUsageCommand } from "./commands/usage.js";
 import { registerAccountsCommand } from "./commands/accounts.js";
 import { registerFastCommand } from "./commands/fast.js";
@@ -28,13 +28,14 @@ function createSession(ids, ctx) {
     quotas: new Map(),
     quotaObservations: new Map(),
     windows: new Map(),
+    quotaReads: new Map(),
     ui: ctx?.ui,
     active: ctx?.model?.provider,
   };
 }
 
 export function registerAccounts(pi, factories, accounts, options = {}) {
-  const ids = new Set(), codex = new Set(), priority = new Set(), slots = new Map(), labels = new Map();
+  const ids = new Set(), codex = new Set(), priority = new Set(), slots = new Map();
   const identities = new Map(), hidden = new Set();
   const naming = createNaming(pi, options, identities);
   const { rename, resolveName } = naming;
@@ -44,13 +45,13 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
   // One footer key for the selected account, so Pi's footer and Wishcraft's
   // extension statuses show the same quota without a second source of truth.
   const publish = () => {
-    const { ui, active, windows } = session;
+    const { ui, active, quotaObservations } = session;
     if (!ui?.setStatus) return;
     const id = active && codex.has(active) && !hidden.has(active) ? active : undefined;
-    const text = id && windows.get(id) ? footerText(windows.get(id)) : "";
-    const label = id === "openai-codex" ? "codex" : id?.slice("openai-codex-".length);
+    const text = id && quotaFooter(quotaObservations.get(id));
     try {
-      ui.setStatus("codex", text && label && label + " " + text || undefined);
+      const slot = id?.slice("openai-codex-".length);
+      ui.setStatus("codex", text && slot ? text.replace("Codex", "Codex " + slot) : text || undefined);
     } catch {
       // A late read after the session closed must not surface as an error.
     }
@@ -75,10 +76,8 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
     const found = identity(token);
     if (found?.email) {
       identities.set(entry.id, found);
-      labels.set(entry.id, [found.email, found.plan && "(" + found.plan + ")"].filter(Boolean).join(" "));
     } else {
       identities.delete(entry.id);
-      labels.delete(entry.id);
     }
     rename(entry, resolveName(entry));
     return found;
@@ -98,7 +97,6 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
       if (entry.slot && status?.configured === false) {
         hidden.add(entry.id);
         identities.delete(entry.id);
-        labels.delete(entry.id);
         pi.unregisterProvider(entry.id);
         continue;
       }
@@ -118,7 +116,7 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
     }
   };
 
-  const readLive = async (ctx, id, resolvedToken) => {
+  const fetchLive = async (ctx, id, resolvedToken) => {
     const current = session;
     // getApiKeyForProvider resolves OAuth access (and refreshes) as well as API keys.
     const token = resolvedToken ?? await ctx.modelRegistry.getApiKeyForProvider(id);
@@ -139,6 +137,14 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
     return reading;
   };
 
+  const readLive = (ctx, id, token) => {
+    const reads = session.quotaReads;
+    if (reads.has(id)) return reads.get(id);
+    const read = fetchLive(ctx, id, token).finally(() => reads.delete(id));
+    reads.set(id, read);
+    return read;
+  };
+
   const headroomLine = () => {
     const visibleCodex = [...codex].filter(id => !hidden.has(id));
     const ranked = rankAccountsByHeadroom(visibleCodex, session.quotaObservations);
@@ -155,6 +161,7 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
   pi.on("session_start", async (_event, ctx) => {
     const opening = observer.reset(ctx);
     session = createSession(ids, ctx);
+    serveCard();
     priority.clear();
     publish();
     // Start each read as soon as its credential resolves, without a second lookup.
@@ -185,7 +192,17 @@ export function registerAccounts(pi, factories, accounts, options = {}) {
     await selectAccount(event, ctx);
     await observer.prepare(event, ctx);
   });
-  registerUsageCommand(pi, { ...shared, ids, codex, readLive, labels });
+  const quotaSnapshot = registerUsageCommand(pi, { ...shared, ids, codex, readLive });
+  let offCard;
+  const serveCard = () => {
+    offCard?.();
+    offCard = pi.events?.on("pi-control:provider-card:request", () => {
+      const provider = session.active;
+      const card = quotaSnapshot(provider);
+      if (card) pi.events.emit("pi-control:provider-card", { version: 1, provider, ...card });
+    });
+  };
+  pi.on("session_shutdown", () => { offCard?.(); offCard = undefined; });
   registerAccountsCommand(pi, { ...shared, syncAccounts });
   registerFastCommand(pi, { ids, priority });
   registerNameCommand(pi, { slots, names, hidden, naming });
